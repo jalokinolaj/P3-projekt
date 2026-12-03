@@ -292,7 +292,12 @@ class RobotNavigation:
         """Check for side distances using LiDAR readings."""
         if self.lidar_scan is None:
             raise RuntimeError("Navigation requires a LiDAR scanner")
-        self.LiDAR_left, self.LiDAR_right = self.lidar_scan.side_distance()
+        distances = self.lidar_scan.get_distance()
+        if distances is None:
+            self.LiDAR_left, self.LiDAR_right = None, None
+        else:
+            self.LiDAR_left = distances["left"]
+            self.LiDAR_right = distances["right"]
         return self.LiDAR_left, self.LiDAR_right
 
         

@@ -57,7 +57,9 @@ def run_forward_with_lidar():
             return
         start_time = time.monotonic()
         while time.monotonic() - start_time < 10.0:
-            left, right = lidar.side_distance()
+            distances = lidar.get_distance()
+            left = distances["left_diagonal"] if distances is not None else None
+            right = distances["right_diagonal"] if distances is not None else None
             print(f"Left distance: {left} mm, Right distance: {right} mm")
             navigation.drive_straight_with_lidar(left, right)
             time.sleep(0.05)  # Small delay to avoid overwhelming the system
