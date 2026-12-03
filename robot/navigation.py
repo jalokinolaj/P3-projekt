@@ -210,13 +210,14 @@ class RobotNavigation:
                         if any(d > self.OPEN_DISTANCE_THRESHOLD for d in sides):
                             if seen_intersection:
                                 logging.info(f"Robot {self.robot_id} detected an intersection. Stopping.")
-                                time.sleep(0.5)  # Small delay to ensure the robot has stopped before returning
+                                time.sleep(0.2)  # Small delay to ensure robot is near midpoint of intersection before stopping
                                 return True  # Indicate that the robot has reached the intersection/node
 
                             else:
                                 seen_intersection = True  # Mark that an intersection has been detected
                     if not delay_notified and elapsed_time > (duration_estimate + self.GRACEPERIODDELAY):
                         self.notify_delay(elapsed_time - duration_estimate)
+                        
                         delay_notified = True  # Mark that a delay has been notified
                     if elapsed_time > max_wait:
                         logging.error(f"Robot {self.robot_id} exceeded maximum wait time of {max_wait:.2f} seconds. Stopping.")
