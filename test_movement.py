@@ -50,7 +50,7 @@ def run_forward_with_lidar():
     navigation = RobotNavigation(ROBOT_ID, None, motion, lidar_scan=lidar)
 
     lidar.start()
-    
+
     try:
         if lidar.get_latest_scan(wait=2.0) is None:
             print("No LiDAR scan received within 2 seconds. Exiting.")
@@ -67,8 +67,30 @@ def run_forward_with_lidar():
         lidar.close()
         print("\nStopping robot.")
         motion.stop()
+def forward_until_intersection():
+    motion = RobotMotion(robot_id = ROBOT_ID)
+    lidar = LiDAR_Scan()
+    navigation = RobotNavigation(ROBOT_ID, None, motion, lidar_scan=lidar)
+
+    lidar.start()
+
+    try:
+        if lidar.get_latest_scan(wait=2.0) is None:
+            print("No LiDAR scan received within 2 seconds. Exiting.")
+            return
+        if navigation.drive_forward_until_intersection_node(
+            next_node="intersection test",
+            duration_estimate=10.0,
+        ):
+            print("Intersection detected!")
+        else:
+            print("Intersection not detected before timeout.")
+    finally:
+        lidar.close()
+        print("\nStopping robot.")
+        motion.stop()
 if __name__ == "__main__":
-    choice = int(input("1 for turntest, 2 for square test, 3 for forward test, 4 for rotate and forward test, 5 for forward test with LiDAR\n"))
+    choice = int(input("1 for turntest, 2 for square test, 3 for forward test, 4 for rotate and forward test, 5 for forward test with LiDAR, 6 for forward test until intersection\n"))
     
     if choice == 1:
         turntest()
@@ -81,5 +103,5 @@ if __name__ == "__main__":
         rotate_run_forward()
     if choice == 5:
         run_forward_with_lidar()
-    
-        
+    if choice == 6:
+        forward_until_intersection()
