@@ -147,18 +147,18 @@ class RobotNavigation:
 
     def drive_straight_with_lidar(self, left_distance, right_distance):
         """Center between angled walls using PD control."""
-        distance_error = 0.0  # Sikrer at variablen altid findes
+        distance_error = 0.0  # Distance error between left and right walls
 
         left_valid = left_distance is not None and left_distance <= self.OPEN_DISTANCE_THRESHOLD
         right_valid = right_distance is not None and right_distance <= self.OPEN_DISTANCE_THRESHOLD
 
-        # Hvis begge sider er åbne (reelt kryds), kør ligeud og nulstil PD
+        # If both sides are invalid, drive straight forward without correction
         if not left_valid and not right_valid:
             self._prev_error = 0.0
             self.motion.move_forward(speed=self.DRIVE_SPEED)
             return
 
-        # Beregn distance_error ud fra de gyldige sider
+        # Calculate the distance error based on valid side distances
         if left_valid and right_valid:
             left_clamped = min(left_distance, self.MAX_WALL_DIST_MM)
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
@@ -170,7 +170,7 @@ class RobotNavigation:
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
             distance_error = self.TARGET_HALF_WIDTH_MM - right_clamped
 
-        # Udregn error_rate (D-leddet) og opdater _prev_error
+        # Calculate the error rate (derivative) for PD control
         error_rate = distance_error - self._prev_error
         self._prev_error = distance_error
 
@@ -259,7 +259,6 @@ class RobotNavigation:
                 
                 if not delay_notified and elapsed_time > duration_estimate + self.GRACEPERIODDELAY:
                     self.notify_delay(elapsed_time - duration_estimate)
-                    self.vision.reset_latest_tag()  # Reset the latest tag after notifying the delay
                     self.vision.reset_latest_tag()  # Reset the latest tag after notifying the delay
                     delay_notified = True  # Mark that a deglay has been notified
 
