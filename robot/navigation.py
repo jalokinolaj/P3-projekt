@@ -20,6 +20,7 @@ class RobotNavigation:
     HARD_TIMEOUT_FACTOR = 3  # Factor to multiply the estimated duration for hard timeout
     DRIVE_SPEED = 0.2  # Default drive speed for the robot
     DEFAULT_STEP_SECONDS = 1.0  # Default duration for each step in seconds
+    INTERSECTION_IGNORE_SECONDS = 0.5  # Time to ignore intersection detection after starting to drive
     def __init__(
         self,
         robot_id,
@@ -206,7 +207,7 @@ class RobotNavigation:
                 else:
                     self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"])
                     sides = [d for d in [dist["left"], dist["right"]] if d is not None]
-                    if sides:
+                    if sides and elapsed_time > self.INTERSECTION_IGNORE_SECONDS:  # Only check for intersections after the ignore period
                         if any(d > self.OPEN_DISTANCE_THRESHOLD for d in sides):
                             if seen_intersection:
                                 logging.info(f"Robot {self.robot_id} detected an intersection. Stopping.")
