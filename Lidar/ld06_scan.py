@@ -1,55 +1,56 @@
-import serial
 import struct
 from statistics import median
 import time
 import threading
-
+import serial
 # Change this to the sensor's serial port.
 SERIAL_PORT = "/dev/ttyUSB0"
 BAUD_RATE = 230400
-MIN_CONFIDENCE = 150
-MOUNT_OFFSET = 270
+MIN_CONFIDENCE = 150 # The minimum confidence level for a point to be considered valid.
+MOUNT_OFFSET = 270 #The offset is because the sensor is mounted not facing forward.
 
 
 def crc8(data: bytes) -> int:
-    """Calculate the CRC-8 used by the LD06."""
+    """Calculate the CRC-8 used by the LD06 sensor."""
+    #Checksum algorithm based on the LD06 datasheet, to check the integrity of the data packets received from the sensor.
     crc = 0
     for byte in data:
         crc ^= byte
         for _ in range(8):
-            crc = ((crc << 1) ^ 0x4D) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF
+            crc = ((crc << 1) ^ 0x4D) & 0xFF if crc & 0x80 else (crc << 1) & 0xFF #Checksum calculation using the polynomial 0x4D, which is standard for CRC-8. The result is masked to 8 bits to ensure it stays within the byte range.
     return crc
 
 
 def read_packets(ser, min_confidence=MIN_CONFIDENCE):
     """Yield (start_angle, points) for each valid packet."""
     while True:
-        if ser.read(1) != b"\x54":
+        # Read a single byte from the serial port
+        if ser.read(1) != b"\x54":# Check for the start of a packet
             continue
-        if ser.read(1) != b"\x2c":
+        if ser.read(1) != b"\x2c":# Check for the second byte of the packet header
             continue
 
-        payload = ser.read(45)
+        payload = ser.read(45)# Read the payload of the packet (45 bytes)
         if len(payload) < 45:
             continue
 
-        packet = b"\x54\x2c" + payload
-        if crc8(packet[:46]) != packet[46]:
+        packet = b"\x54\x2c" + payload# Construct the full packet
+        if crc8(packet[:46]) != packet[46]:# Check the CRC-8 checksum of the packet
             continue
 
-        _, start_raw = struct.unpack("<HH", payload[0:4])
-        end_raw = struct.unpack("<H", payload[40:42])[0]
-        start_deg = start_raw / 100.0
+        _, start_raw = struct.unpack("<HH", payload[0:4])# Unpack the start angle from the payload
+        end_raw = struct.unpack("<H", payload[40:42])[0]# Unpack the end angle from the payload
+        start_deg = start_raw / 100.0 #Convert the raw start angle to degrees
         end_deg = end_raw / 100.0
-        step = ((end_deg - start_deg) % 360.0) / 11.0
+        step = ((end_deg - start_deg) % 360.0) / 11.0 # Calculate the step size between each point in the packet
 
         points = []
-        for index in range(12):
+        for index in range(12):# Loop through each of the 12 points in the packet, there are 11 laser readings in each packet.
             offset = 4 + index * 3
             distance, confidence = struct.unpack("<HB", payload[offset:offset + 3])
-            if distance > 0 and confidence >= min_confidence:
-                angle = (start_deg + index * step) % 360.0
-                points.append((angle, distance, confidence))
+            if distance > 0 and confidence >= min_confidence:# Only include points with a valid distance and sufficient confidence
+                angle = (start_deg + index * step) % 360.0# Calculate the angle for this point based on the start angle and step size
+                points.append((angle, distance, confidence))# Add the point to the list
 
         yield start_deg, points
 
@@ -58,8 +59,8 @@ def read_scans(ser, min_confidence=MIN_CONFIDENCE):
     """Yield one full 360-degree scan (a list of points) at a time."""
     scan = []
     last_start = None
-    for start_deg, points in read_packets(ser, min_confidence):
-        if last_start is not None and start_deg < last_start and scan:
+    for start_deg, points in read_packets(ser, min_confidence):# Loop through the packets and accumulate points into a full scan
+        if last_start is not None and start_deg < last_start and scan:# If start_deg has wrapped around, new scan.
             yield scan
             scan = []
         scan.extend(points)
@@ -67,7 +68,7 @@ def read_scans(ser, min_confidence=MIN_CONFIDENCE):
 
 
 def _angle_difference(angle, target):
-    return abs((angle - target + 180) % 360 - 180)
+    return abs((angle - target + 180) % 360 - 180)# Calculate the difference between two angles, accounting for wrapping around 360 degrees.
 
 
 def side_distance(
@@ -78,7 +79,7 @@ def side_distance(
 ):
     """Return (left_mm, right_mm), using median readings around each side."""
     distances_by_side = []
-    for target_angle in ((270 + mount_offset) % 360, (90 + mount_offset) % 360):
+    for target_angle in ((270 + mount_offset) % 360, (90 + mount_offset) % 360):# Calculate the target angles for the left and right sides based on the mount offset
         distances = [
             distance
             for angle, distance, confidence in scan
@@ -96,7 +97,7 @@ def diagonal_distance(
     ):
         """Return (left_mm, right_mm), using median readings around each diagonal."""
         distances_by_diagonal = []
-        for target_angle in ((315 + mount_offset) % 360, (45 + mount_offset) % 360):
+        for target_angle in ((315 + mount_offset) % 360, (45 + mount_offset) % 360):# Calculate the target angles for the left and right diagonals based on the mount offset
             distances = [
                 distance
                 for angle, distance, confidence in scan
@@ -104,7 +105,7 @@ def diagonal_distance(
                 and _angle_difference(angle, target_angle) <= window_degrees
             ]
             distances_by_diagonal.append(int(median(distances)) if distances else None)
-        return tuple(distances_by_diagonal)
+        return tuple(distances_by_diagonal) #Return a tuple containing the median distances for the left and right diagonals, or None if no valid readings were found.
 
 
 def front_distance(
@@ -158,7 +159,7 @@ class LiDAR_Scan:
         )
         self._latest = None
         self._running = True
-        self._thread = threading.Thread(target=self._reader, daemon=True)
+        self._thread = threading.Thread(target=self._reader, daemon=True)# Start a background thread to read scans, daemon=True ensures it won't block program exit
         self._thread.start()  # Start the background thread to read scans
 
     def _reader(self):
@@ -203,7 +204,7 @@ class LiDAR_Scan:
         """Yield complete scans from the open sensor."""
         ser = self._require_started()
         if self._scans is None:
-            self._scans = iter(read_scans(ser, self.min_confidence))
+            self._scans = iter(read_scans(ser, self.min_confidence))# Create an iterator for the scans if it hasn't been created yet
         return self._scans
 
     def get_scan(self):
@@ -211,6 +212,7 @@ class LiDAR_Scan:
         return next(self.read_scans())
 
     def get_distance(self):
+        """Return a dictionary of distances: left, right, left_diagonal, right_diagonal, front."""
         scan = self.get_latest_scan()
         if scan is None:
             return None

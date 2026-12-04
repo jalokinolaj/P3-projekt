@@ -62,16 +62,16 @@ class RobotClient:
                         print(f"Valid tag received: {current_tag} node: {node}")
 
                         if node is not None:
-                            logging.info(f"Robot {self.robot_id} detected AprilTag ID: {current_tag}, sending to server.")
+                            logging.info("Robot %s detected AprilTag ID: %s, sending to server.", self.robot_id, current_tag)
                             self.send_destination(node=node)
 
                         else:
-                            logging.warning(f"Robot {self.robot_id} detected unknown AprilTag ID: {current_tag}")
+                            logging.warning("Robot %s detected unknown AprilTag ID: %s", self.robot_id, current_tag)
                             
                         self.last_sent_tag = current_tag # Mark as sent to avoid re-sending
 
                 else:
-                    logging.debug(f"Robot {self.robot_id} did not detect any AprilTag.")
+                    logging.debug("Robot %s did not detect any AprilTag.", self.robot_id)
                     pass
 
                 time.sleep(0.1)  # Prevent busy waiting
@@ -92,14 +92,14 @@ class RobotClient:
         try:
             payload = json.loads(msg.payload.decode())
         except json.JSONDecodeError:
-            logging.error(f"Robot {self.robot_id} received invalid JSON on topic {topic}: {msg.payload}")
+            logging.error("Robot %s received invalid JSON on topic %s: %s", self.robot_id, topic, msg.payload)
             return
         if "route" in topic:
             path = payload.get("path")
-            logging.info(f"\n[RECEIVED FROM SERVER] Robot {self.robot_id} received route: {path}")
+            logging.info("\n[RECEIVED FROM SERVER] Robot %s received route: %s", self.robot_id, path)
             with self.route_lock:
                 if self.busy or self.navigation.current_state == "ERROR":
-                    logging.info(f"Robot {self.robot_id} is currently busy. New route will be queued.")
+                    logging.info("Robot %s is currently busy. New route will be queued.", self.robot_id)
                     self.send_status(state=self.navigation.current_state if self.navigation.current_state == "ERROR" else "MOVING", node=self.current_node)
                     return
                 self.busy = True
@@ -111,17 +111,17 @@ class RobotClient:
         
 
         elif "command" in topic and payload.get("action") == "SHUTDOWN" or payload.get("action") == "RESET":
-            logging.info(f"Robot {self.robot_id} is shutting down.")
-            logging.info(f"\n[RECEIVED FROM SERVER] Robot {self.robot_id} received shutdown command.")
+            logging.info("Robot %s is shutting down.", self.robot_id)
+            logging.info("\n[RECEIVED FROM SERVER] Robot %s received shutdown command.", self.robot_id)
             self.stop_event.set()
-            logging.info(f"Robot {self.robot_id} is shutting down.")
+            logging.info("Robot %s is shutting down.", self.robot_id)
 
     def run_navigation(self, path):
         try:
             self.lidar_scan.start()  # Start the LIDAR scanning
             self.navigation.navigate_route(path)
         except Exception:
-            logging.exception(f"Robot {self.robot_id} navigation crashed")
+            logging.exception("Robot %s navigation crashed", self.robot_id)
             self.navigation.handle_navigation_error(self.navigation.current_node)
         finally:
             self.lidar_scan.close()  # Stop the LIDAR scanning
@@ -142,11 +142,11 @@ class RobotClient:
     
     def on_node_arrived(self, node, is_goal=False, delay=None):
         if delay is not None:
-            logging.warning(f"Robot {self.robot_id} experienced a delay of {delay:.2f} seconds at node {node}.")
-            logging.info(f"Robot {self.robot_id} arrived at node {node}. Goal: {is_goal}")
+            logging.warning("Robot %s experienced a delay of %.2f seconds at node %s.", self.robot_id, delay, node)
+            logging.info("Robot %s arrived at node %s. Goal: %s", self.robot_id, node, is_goal)
             return
         if node is None:
-            logging.warning(f"Robot {self.robot_id} arrived at an unknown node.")
+            logging.warning("Robot %s arrived at an unknown node.", self.robot_id)
             return
         self.current_node = node
         if is_goal:
@@ -164,7 +164,7 @@ class RobotClient:
             "battery_voltage": round(self.voltage, 2)  # Include battery voltage in the status message
         }
         self.client.publish(f"fleet/robots/{self.robot_id}/status", json.dumps(payload))
-        logging.info(f"->Send status: state={state}, node={node}, battery_voltage={round(self.voltage, 2)}")
+        logging.info("->Send status: state=%s, node=%s, battery_voltage=%s", state, node, round(self.voltage, 2))
 
     def send_destination(self, node):
         payload = {
@@ -173,7 +173,7 @@ class RobotClient:
         }
         self.client.publish(f"fleet/robots/{self.robot_id}/apriltag", json.dumps(payload))
         print(f"-> Send AprilTag detection: Tag ({node})")
-        logging.info(f"Robot {self.robot_id} sent destination: {node}")
+        logging.info("Robot %s sent destination: %s", self.robot_id, node)
 
     
 
@@ -181,7 +181,7 @@ class RobotClient:
         self.client.connect(MQTT_BROKER, MQTT_PORT, 60)
         self.client.loop_start()
         self.vision.start()
-        logging.info(f"Robot {self.robot_id} connected to the MQTT broker.")
+        logging.info("Robot %s connected to the MQTT broker.", self.robot_id)
 
     def disconnect(self):
         self.vision.stop()

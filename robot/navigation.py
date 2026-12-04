@@ -1,26 +1,35 @@
 import time
 import logging
+import threading    
 from typing import Optional, TYPE_CHECKING
 from robot.vision import VisionSystem
 from Lidar.ld06_scan import LiDAR_Scan
+
 
 if TYPE_CHECKING:
     from robot.motion import RobotMotion
 
 class RobotNavigation:
+    """Class to handle robot navigation using vision and LiDAR."""
+
+
     GRACEPERIODDELAY = 3.0  # Grace period in seconds before notifying a delay
-    INTERSECTION_THRESHOLD = 550
+    INTERSECTION_THRESHOLD = 350
     OPEN_DISTANCE_THRESHOLD = 1100  # Distance threshold in millimeters to consider a side as open
     STEERING_KP = 0.00025  # Motor-speed adjustment per millimeter of side-distance error
-    STEERING_KD = 0.0004
+    STEERING_KD = 0.0005
     MAX_STEERING_CORRECTION = 0.025
-    MAX_WALL_DIST_MM = 600
-    TARGET_HALF_WIDTH_MM = 400 
+    STEERING_MAX_DISTANCE_MM = 350  # Maximum distance in millimeters to consider for steering correction
+    MAX_WALL_DIST_MM = 350
+    TARGET_HALF_WIDTH_MM = 270
     STEERING_DEADBAND_MM = 15
     HARD_TIMEOUT_FACTOR = 3  # Factor to multiply the estimated duration for hard timeout
     DRIVE_SPEED = 0.2  # Default drive speed for the robot
     DEFAULT_STEP_SECONDS = 1.0  # Default duration for each step in seconds
     INTERSECTION_IGNORE_SECONDS = 0.5  # Time to ignore intersection detection after starting to drive
+    OBSTACLE_DETECTION_MM = 150  # Distance threshold in millimeters to consider an obstacle detected
+    OBSTACLE_CLEARANCE_MM = 400  # Distance threshold in millimeters to consider the path clear after an obstacle
+    OBSTACLE_MAX_WAIT = 10.0  # Maximum time to wait for an obstacle to clear
     def __init__(
         self,
         robot_id,
@@ -45,7 +54,49 @@ class RobotNavigation:
         self.current_node = None
         self.goal_node = None  # Track the goal node for the current route
         self._prev_error = 0.0
+        self.obstacle = threading.Event()#
+        self.obstacle_stop = threading.Event()  # Clear the obstacle event initially
+        self.obstacle_thread = None  # Thread for obstacle detection
+    
+    def start_obstacle_watcher(self):
+        self.obstacle.clear()  # Clear the obstacle event before starting the watcher
+        self.obstacle_stop.clear()  # Clear the obstacle stop event before starting the watcher
+        self.obstacle_thread = threading.Thread(target=self.obstacle_loop, daemon=True)
+        self.obstacle_thread.start()  # Start the obstacle watcher thread
 
+    def stop_obstacle_watcher(self):
+        self.obstacle_stop.set()  # Signal the obstacle watcher to stop
+        if self.obstacle_thread is not None:
+            self.obstacle_thread.join(timeout=1.0)  # Wait for the obstacle watcher thread to finish
+            self.obstacle_thread = None
+        self.obstacle.clear()  # Clear the obstacle event after stopping the watcher
+
+    def obstacle_loop(self):
+        hits = 0
+        while not self.obstacle_stop.is_set():
+            front_distance = self.lidar_scan.get_distance() if self.lidar_scan else None
+            if front_distance < self.OBSTACLE_DETECTION_MM:
+                hits += 1
+                if hits >= 3:  # Require 3 consecutive detections to confirm an obstacle
+                    self.obstacle.set()  # Set the obstacle event to indicate an obstacle is present
+            elif front_distance > self.OBSTACLE_CLEARANCE_MM:
+                hits = 0  # Reset hits if the path is clear
+                self.obstacle.clear()  # Clear the obstacle event to indicate the path is clear
+            time.sleep(0.1)  # Check for obstacles every 100 milliseconds
+
+    def hold_for_obstacle_clearance(self):
+        if not self.obstacle.is_set():
+            return True  # No obstacle detected, proceed with navigation
+        self.motion.stop()  # Stop the robot if an obstacle is detected
+        start_time = time.monotonic()
+        while self.obstacle.is_set():
+            if time.monotonic() - start_time > self.OBSTACLE_MAX_WAIT:
+                logging.error("Robot %s: Obstacle did not clear within %.2f seconds.", self.robot_id, self.OBSTACLE_MAX_WAIT)
+                return None  # Obstacle did not clear within the maximum wait time
+                time.sleep(0.1)  # Wait for 100 milliseconds before checking again
+            self._prev_error = 0.0  # Reset the previous error for PD control
+            return time.monotonic() - start_time  # Return the time waited for obstacle clearance
+        
     def navigate_route(self, path):
         """Navigate the robot along the specified path."""
         self.current_route = path
@@ -61,10 +112,10 @@ class RobotNavigation:
         prev_eta = None
 
         while self.current_queue:
-            step = self.current_queue.pop(0)
-            next_node, target_direction, next_eta = step
+            step = self.current_queue.pop(0)#The next step of the route
+            next_node, target_direction, next_eta = step #Split the step into its components: next node, target direction, and estimated time of arrival
             if next_node is None:
-                logging.warning(f"Robot {self.robot_id} has no next node to navigate to.")
+                logging.warning("Robot %s has no next node to navigate to.", self.robot_id)
                 continue
 
             if prev_eta is None:
@@ -85,21 +136,21 @@ class RobotNavigation:
                 duration_estimate = max(0, next_eta - prev_eta)
 
             is_final_goal = len(self.current_queue) == 0
-            if is_final_goal:
+            if is_final_goal: # If next_node is the final goal node, drive forward until the goal tag is detected
                 found = self.drive_forward_until_goaltag(duration_estimate=duration_estimate)
                 if not found:
                     self.handle_navigation_error(next_node)
                     return
                 self.notify_node_arrived(next_node, is_goal=True)
                 prev_eta = next_eta
-            else:
+            else:# If next_node is not the final goal node, drive forward until an intersection is detected
                 found = self.drive_forward_until_intersection_node(next_node=next_node, duration_estimate=duration_estimate)
                 if not found:
                     self.handle_navigation_error(next_node)
                     return
                 self.current_node = next_node
                 prev_eta = next_eta
-                self.notify_node_arrived(next_node)
+                self.notify_node_arrived(next_node)#When arriving at an intersection node, notify the client that the robot has arrived at the node
                 
 
         self.current_route = None
@@ -115,9 +166,9 @@ class RobotNavigation:
         target_direction = target_direction.upper()
 
         try:
-            old_index = directions.index(current_direction)
-            new_index = directions.index(target_direction)
-            delta = (new_index - old_index) % 4
+            old_index = directions.index(current_direction)# Find the index of the current direction in the list of directions
+            new_index = directions.index(target_direction)# Find the index of the target direction in the list of directions
+            delta = (new_index - old_index) % 4# Calculate the difference in indices to determine the turn direction and amount
 
             if delta == 1:
                 self.motion.turn_90_right()
@@ -160,14 +211,14 @@ class RobotNavigation:
             return
 
         # Calculate the distance error based on valid side distances
-        if left_valid and right_valid:
+        if left_valid and right_valid and left_distance is not None and right_distance is not None:  
             left_clamped = min(left_distance, self.MAX_WALL_DIST_MM)
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
             distance_error = left_clamped - right_clamped
-        elif left_valid:
+        elif left_valid and left_distance is not None:
             left_clamped = min(left_distance, self.MAX_WALL_DIST_MM)
             distance_error = left_clamped - self.TARGET_HALF_WIDTH_MM
-        elif right_valid:
+        elif right_valid and right_distance is not None:
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
             distance_error = self.TARGET_HALF_WIDTH_MM - right_clamped
 
@@ -201,6 +252,8 @@ class RobotNavigation:
         try:
             while True:
                 elapsed_time = time.monotonic() - start_time
+                if self.lidar_scan is None:
+                    raise RuntimeError("Navigation requires a LiDAR scanner")
                 dist = self.lidar_scan.get_distance()
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
@@ -210,7 +263,7 @@ class RobotNavigation:
                     if sides and elapsed_time > self.INTERSECTION_IGNORE_SECONDS:  # Only check for intersections after the ignore period
                         if any(d > self.OPEN_DISTANCE_THRESHOLD for d in sides):
                             if seen_intersection:
-                                logging.info(f"Robot {self.robot_id} detected an intersection. Stopping.")
+                                logging.info("Robot %s detected an intersection. Stopping.", self.robot_id)
                                 time.sleep(0.2)  # Small delay to ensure robot is near midpoint of intersection before stopping
                                 return True  # Indicate that the robot has reached the intersection/node
 
@@ -221,14 +274,17 @@ class RobotNavigation:
                         
                         delay_notified = True  # Mark that a delay has been notified
                     if elapsed_time > max_wait:
-                        logging.error(f"Robot {self.robot_id} exceeded maximum wait time of {max_wait:.2f} seconds. Stopping.")
+                        logging.error("Robot %s exceeded maximum wait time of %.2f seconds. Stopping.", self.robot_id, max_wait)
                         return False  # Indicate that the goal tag was not detected within the maximum wait time
 
                     time.sleep(0.05)  # Prevent busy waiting
         finally:
             self.motion.stop()
             logging.info(
-                f"Robot {self.robot_id} arrived at node {next_node}. At duration: {elapsed_time:.2f} seconds."
+                "Robot %s arrived at node %s. At duration: %.2f seconds.",
+                self.robot_id,
+                next_node,
+                elapsed_time,
             )
     def run_routes(self):
         while self.pending_routes:
@@ -246,7 +302,7 @@ class RobotNavigation:
             while True:
                 tag = self.vision.get_latest_tag()
                 if tag is not None:
-                    logging.info(f"Robot {self.robot_id} detected AprilTag ID: {tag}. Stopping.")
+                    logging.info("Robot %s detected AprilTag ID: %s. Stopping.", self.robot_id, tag)
                     return True  # Indicate that the goal tag was detected
                 
                 elapsed_time = time.monotonic() - start_time
@@ -265,13 +321,13 @@ class RobotNavigation:
                     delay_notified = True  # Mark that a deglay has been notified
 
                 if elapsed_time > max_wait:
-                    logging.error(f"Robot {self.robot_id} exceeded maximum wait time of {max_wait:.2f} seconds. Stopping.")
+                    logging.error("Robot %s exceeded maximum wait time of %.2f seconds. Stopping.", self.robot_id, max_wait)
                     return False  # Indicate that the goal tag was not detected within the maximum wait time
                 
                 time.sleep(0.1)
         finally:
             self.motion.stop()
-            logging.info(f"Robot {self.robot_id} has stopped.")
+            logging.info("Robot %s has stopped.", self.robot_id)
 
 
     def notify_error(self, last_known_node, expected_node):
@@ -281,7 +337,7 @@ class RobotNavigation:
             
     def handle_navigation_error(self, expected_node):
         """Handle navigation errors by notifying the client and stopping the robot."""
-        logging.error(f"Robot {self.robot_id} failed to reach expected node: {expected_node}. Stopping navigation.")
+        logging.error("Robot %s failed to reach expected node: %s. Stopping navigation.", self.robot_id, expected_node)
         self.motion.stop()
         self.current_queue.clear()  # Clear the current queue to stop further navigation
         self.pending_routes.clear()  # Clear any pending routes
