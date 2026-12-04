@@ -30,6 +30,11 @@ class RobotNavigation:
     OBSTACLE_DETECTION_MM = 150  # Distance threshold in millimeters to consider an obstacle detected
     OBSTACLE_CLEARANCE_MM = 400  # Distance threshold in millimeters to consider the path clear after an obstacle
     OBSTACLE_MAX_WAIT = 10.0  # Maximum time to wait for an obstacle to clear
+    OPENING_HOLD_TIME = 0.5  # Time to hold the robot in place when an opening is detected
+    REVALIDATE_SCANS = 2
+    WALL_CONFIRM_SCANS = 3  # Number of consecutive scans to confirm a wall is present
+    OPEN_CONFIRM_SCANS = 4# Number of consecutive scans to confirm an opening is present
+    INTERSECTION_CREEP_SECONDS = 0.5  # Time to creep forward after detecting an intersection before stopping
     def __init__(
         self,
         robot_id,
@@ -54,6 +59,7 @@ class RobotNavigation:
         self.current_node = None
         self.goal_node = None  # Track the goal node for the current route
         self._prev_error = 0.0
+        self.reset_steering_state()
         self.obstacle = threading.Event()#
         self.obstacle_stop = threading.Event()  # Clear the obstacle event initially
         self.obstacle_thread = None  # Thread for obstacle detection
@@ -74,29 +80,55 @@ class RobotNavigation:
     def obstacle_loop(self):
         hits = 0
         while not self.obstacle_stop.is_set():
-            front_distance = self.lidar_scan.get_distance() if self.lidar_scan else None
-            if front_distance < self.OBSTACLE_DETECTION_MM:
-                hits += 1
-                if hits >= 3:  # Require 3 consecutive detections to confirm an obstacle
-                    self.obstacle.set()  # Set the obstacle event to indicate an obstacle is present
-            elif front_distance > self.OBSTACLE_CLEARANCE_MM:
-                hits = 0  # Reset hits if the path is clear
-                self.obstacle.clear()  # Clear the obstacle event to indicate the path is clear
+            dist = self.lidar_scan.get_distance() if self.lidar_scan else None
+            front_distance = dist["front"] if dist else None
+            if front_distance is not None:
+                if front_distance < self.OBSTACLE_DETECTION_MM:
+                    hits += 1
+                    if hits >= 3:  # Require 3 consecutive detections to confirm an obstacle
+                        self.obstacle.set()  # Set the obstacle event to indicate an obstacle is present
+                else:
+                    hits = 0  # Reset hits if the distance is not below the detection threshold
+                if front_distance > self.OBSTACLE_CLEARANCE_MM:
+                    self.obstacle.clear()  # Clear the obstacle event to indicate the path is clear
             time.sleep(0.1)  # Check for obstacles every 100 milliseconds
 
     def hold_for_obstacle_clearance(self):
         if not self.obstacle.is_set():
-            return True  # No obstacle detected, proceed with navigation
+            return 0.0  # No obstacle detected, proceed with navigation
         self.motion.stop()  # Stop the robot if an obstacle is detected
         start_time = time.monotonic()
         while self.obstacle.is_set():
             if time.monotonic() - start_time > self.OBSTACLE_MAX_WAIT:
                 logging.error("Robot %s: Obstacle did not clear within %.2f seconds.", self.robot_id, self.OBSTACLE_MAX_WAIT)
                 return None  # Obstacle did not clear within the maximum wait time
-                time.sleep(0.1)  # Wait for 100 milliseconds before checking again
-            self._prev_error = 0.0  # Reset the previous error for PD control
+            time.sleep(0.1)  # Wait for 100 milliseconds before checking again
+            self.reset_steering_state
             return time.monotonic() - start_time  # Return the time waited for obstacle clearance
         
+    def reset_steering_state(self):
+        """Reset the steering state for PD control."""
+        self._prev_error = 0.0
+        self._hold_until = {"left": 0.0, "right": 0.0}
+        self._side_good = {"left": False, "right": False}
+        self._side_good_count = {"left": 0, "right": 0}
+
+    def _filter_side(self, name, d, now):
+        valid = d is not None and d <= self.STEERING_MAX_DISTANCE_MM
+        if not valid:
+            if self._side_good[name]:
+                self._hold_until[name] = now + self.OPENING_HOLD_TIME
+            self._side_good[name] = False
+            self._side_good_count[name] = 0
+            return None
+        if now < self._hold_until[name]:
+            return None
+        self._side_good_count[name] += 1
+        if self._side_good_count[name] < self.REVALIDATE_SCANS:
+            return None
+        self._side_good[name] = True
+        return d
+    
     def navigate_route(self, path):
         """Navigate the robot along the specified path."""
         self.current_route = path
@@ -198,20 +230,24 @@ class RobotNavigation:
             self.on_node_arrived(None, delay=delay)
 
     def drive_straight_with_lidar(self, left_distance, right_distance):
-        """Center between angled walls using PD control."""
-        distance_error = 0.0  # Distance error between left and right walls
+        """Center between walls using PD control."""
+        now = time.monotonic()
+        left_distance = self._filter_side("left", left_distance, now)
+        right_distance = self._filter_side("right", right_distance, now)
 
-        left_valid = left_distance is not None and left_distance <= self.OPEN_DISTANCE_THRESHOLD
-        right_valid = right_distance is not None and right_distance <= self.OPEN_DISTANCE_THRESHOLD
+
+        left_valid = left_distance is not None
+        right_valid = right_distance is not None
+        holding = now < max(self._hold_until.values())
 
         # If both sides are invalid, drive straight forward without correction
-        if not left_valid and not right_valid:
-            self._prev_error = 0.0
+        if (not left_valid and not right_valid) or (holding and not (left_valid or right_valid)):
+            self._prev_error = 0.0  # Reset the previous error for PD control
             self.motion.move_forward(speed=self.DRIVE_SPEED)
             return
 
         # Calculate the distance error based on valid side distances
-        if left_valid and right_valid and left_distance is not None and right_distance is not None:  
+        if left_valid and right_valid:  
             left_clamped = min(left_distance, self.MAX_WALL_DIST_MM)
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
             distance_error = left_clamped - right_clamped
@@ -246,29 +282,47 @@ class RobotNavigation:
         max_wait = duration_estimate * self.HARD_TIMEOUT_FACTOR+ self.GRACEPERIODDELAY
         start_time = time.monotonic()
         delay_notified = False  # Track whether a delay has been notified
-        seen_intersection = False  # Track whether an intersection has been detected
-        self._prev_error = 0.0  # Reset the previous error for PD control
-        
+        wall_count = {"left": 0, "right": 0}  # Count of consecutive wall detections
+        armed = {"left": False, "right": False}  # Track whether the robot is armed to detect an intersection on each side
+        open_count = 0  # Count of consecutive intersection detections
+        self.reset_steering_state()
         try:
             while True:
+                waited = self.hold_for_obstacle_clearance()
+                if waited is None:
+                    return False  # Indicate that the goal node was not reached due to an obstacle
+                start_time += waited  # Adjust the start time based on the time waited for obstacle clearance
                 elapsed_time = time.monotonic() - start_time
-                if self.lidar_scan is None:
-                    raise RuntimeError("Navigation requires a LiDAR scanner")
+
                 dist = self.lidar_scan.get_distance()
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
                     self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"])
-                    sides = [d for d in [dist["left"], dist["right"]] if d is not None]
-                    if sides and elapsed_time > self.INTERSECTION_IGNORE_SECONDS:  # Only check for intersections after the ignore period
-                        if any(d > self.OPEN_DISTANCE_THRESHOLD for d in sides):
-                            if seen_intersection:
-                                logging.info("Robot %s detected an intersection. Stopping.", self.robot_id)
-                                time.sleep(0.2)  # Small delay to ensure robot is near midpoint of intersection before stopping
-                                return True  # Indicate that the robot has reached the intersection/node
 
+                    if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
+                        opened = False
+                        for side in ["left", "right"]:
+                            d = dist[side]
+                            if d is None:
+                                continue
+                            if d > self.INTERSECTION_THRESHOLD:
+                                wall_count[side] += 1
+                                if wall_count[side] >= self.WALL_CONFIRM_SCANS:
+                                    armed[side] = True
                             else:
-                                seen_intersection = True  # Mark that an intersection has been detected
+                                wall_count[side] = 0
+                                if armed[side]:
+                                    opened = True
+                        open_count = 0
+                        if opened:
+                            open_count = open_count + 1 if opened else 0
+                        if open_count >= self.OPEN_CONFIRM_SCANS:
+                            logging.info("Robot %s detected an intersection. Stopping.", self.robot_id)
+                            time.sleep(self.INTERSECTION_CREEP_SECONDS)  # Small delay to ensure robot is near midpoint of intersection before stopping
+                            return True  # Indicate that the robot has reached the intersection/node
+
+
                     if not delay_notified and elapsed_time > (duration_estimate + self.GRACEPERIODDELAY):
                         self.notify_delay(elapsed_time - duration_estimate)
                         
