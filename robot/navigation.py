@@ -306,7 +306,7 @@ class RobotNavigation:
                             d = dist[side]
                             if d is None:
                                 continue
-                            if d > self.INTERSECTION_THRESHOLD:
+                            if d < self.INTERSECTION_THRESHOLD:
                                 wall_count[side] += 1
                                 if wall_count[side] >= self.WALL_CONFIRM_SCANS:
                                     armed[side] = True
@@ -314,11 +314,11 @@ class RobotNavigation:
                                 wall_count[side] = 0
                                 if armed[side]:
                                     opened = True
-                        open_count = 0
-                        if opened:
-                            open_count = open_count + 1 if opened else 0
+                        open_count = open_count + 1 if opened else 0
+
                         if open_count >= self.OPEN_CONFIRM_SCANS:
                             logging.info("Robot %s detected an intersection. Stopping.", self.robot_id)
+                            self.motion.move_forward(speed=self.DRIVE_SPEED)  # creep forward slightly to ensure the robot is near the midpoint of the intersection
                             time.sleep(self.INTERSECTION_CREEP_SECONDS)  # Small delay to ensure robot is near midpoint of intersection before stopping
                             return True  # Indicate that the robot has reached the intersection/node
 
@@ -371,6 +371,7 @@ class RobotNavigation:
                 
                 if not delay_notified and elapsed_time > duration_estimate + self.GRACEPERIODDELAY:
                     self.notify_delay(elapsed_time - duration_estimate)
+                    self.motion.move_forward(speed=self.DRIVE_SPEED)  # Creep forward slightly to ensure the robot is near the midpoint of the intersection
                     self.vision.reset_latest_tag()  # Reset the latest tag after notifying the delay
                     delay_notified = True  # Mark that a deglay has been notified
 
