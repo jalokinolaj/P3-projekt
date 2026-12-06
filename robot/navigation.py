@@ -63,6 +63,8 @@ class RobotNavigation:
         self.obstacle = threading.Event()#
         self.obstacle_stop = threading.Event()  # Clear the obstacle event initially
         self.obstacle_thread = None  # Thread for obstacle detection
+        self.replacement_route = None  # Track a replacement route if the robot encounters an obstacle
+        self.route_id = 0 # Unique ID for each route
     
     def start_obstacle_watcher(self):
         self.obstacle.clear()  # Clear the obstacle event before starting the watcher
@@ -93,6 +95,9 @@ class RobotNavigation:
                     self.obstacle.clear()  # Clear the obstacle event to indicate the path is clear
             time.sleep(0.1)  # Check for obstacles every 100 milliseconds
 
+    def on_new_route(self, route, route_id):
+        self.replacement_route = (route, route_id)  # Store the replacement route and its ID
+
     def hold_for_obstacle_clearance(self):
         if not self.obstacle.is_set():
             return 0.0  # No obstacle detected, proceed with navigation
@@ -103,8 +108,8 @@ class RobotNavigation:
                 logging.error("Robot %s: Obstacle did not clear within %.2f seconds.", self.robot_id, self.OBSTACLE_MAX_WAIT)
                 return None  # Obstacle did not clear within the maximum wait time
             time.sleep(0.1)  # Wait for 100 milliseconds before checking again
-            self.reset_steering_state()
-            return time.monotonic() - start_time  # Return the time waited for obstacle clearance
+        self.reset_steering_state()
+        return time.monotonic() - start_time  # Return the time waited for obstacle clearance
         
     def reset_steering_state(self):
         """Reset the steering state for PD control."""
@@ -130,8 +135,10 @@ class RobotNavigation:
         self._side_good[name] = True
         return d
     
-    def navigate_route(self, path):
+    def navigate_route(self, path, route_id=None):
         """Navigate the robot along the specified path."""
+        if route_id is not None:
+            self.route_id = route_id  # Update the current route ID if provided
         self.current_route = path
         if not path:
             self.current_route = None
@@ -145,6 +152,10 @@ class RobotNavigation:
         prev_eta = None
 
         while self.current_queue:
+            if self.replacement_route is not None:
+                route, route_id = self.replacement_route
+                self.replacement_route = None  # Clear the replacement route after taking it
+                return self.navigate_route(route, route_id)  # Navigate the replacement route
             step = self.current_queue.pop(0)#The next step of the route
             next_node, target_direction, next_eta = step #Split the step into its components: next node, target direction, and estimated time of arrival
             if next_node is None:
@@ -185,7 +196,11 @@ class RobotNavigation:
                 prev_eta = next_eta
                 self.notify_node_arrived(next_node)#When arriving at an intersection node, notify the client that the robot has arrived at the node
                 
-
+        if self.replacement_route is not None:
+            route, route_id = self.replacement_route
+            self.replacement_route = None  # Clear the replacement route after taking it
+            return self.navigate_route(route, route_id)  # Navigate the replacement route
+        
         self.current_route = None
         self.current_state = "IDLE"                 
 
@@ -223,12 +238,12 @@ class RobotNavigation:
         """Notify the client that the robot has arrived at a node."""
         self.current_node = node
         if self.on_node_arrived is not None:
-            self.on_node_arrived(node, is_goal=is_goal)
+            self.on_node_arrived(node, is_goal=is_goal, route_id=self.route_id)
         
     def notify_delay(self, delay):
         """Notify the client that the robot has experienced a delay."""
         if self.on_node_arrived is not None:
-            self.on_node_arrived(None, delay=delay)
+            self.on_node_arrived(None, delay=delay, route_id=self.route_id)
 
     def drive_straight_with_lidar(self, left_distance, right_distance):
         """Center between walls using PD control."""
@@ -399,6 +414,7 @@ class RobotNavigation:
         self.pending_routes.clear()  # Clear any pending routes
         self.current_route = None  # Clear the current route
         self.current_state = "ERROR"  # Update state to ERROR
+        self.replacement_route = None  # Clear any replacement route
         self.notify_error(self.current_node, expected_node)
   
 

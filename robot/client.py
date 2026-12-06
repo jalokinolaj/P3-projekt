@@ -96,13 +96,21 @@ class RobotClient:
             return
         if "route" in topic:
             path = payload.get("path")
+            route_id = payload.get("route_id")  # Get the route ID from the payload
             logging.info("\n[RECEIVED FROM SERVER] Robot %s received route: %s", self.robot_id, path)
             with self.route_lock:
-                if self.busy or self.navigation.current_state == "ERROR":
-                    logging.info("Robot %s is currently busy. New route will be queued.", self.robot_id)
-                    self.send_status(state=self.navigation.current_state if self.navigation.current_state == "ERROR" else "MOVING", node=self.current_node)
+                if self.navigation.current_state == "ERROR":
+                    logging.warning("Robot %s is in ERROR state. Ignoring new route.", self.robot_id)
+                    error_state = True
+                elif self.busy:
+                    self.navigation.on_new_route(path, route_id)  # Pass the new route to the navigation system
                     return
-                self.busy = True
+                else:
+                    self.busy = True
+                    error_state = False
+            if error_state:
+                self.send_status(state="ERROR", node=self.current_node)
+                return
             self.last_sent_node = None  # Reset last sent node when a new route is received
             self.send_status(state="MOVING", node=self.current_node)
             threading.Thread(target=self.run_navigation, args=(path,), daemon=True).start()
@@ -126,8 +134,18 @@ class RobotClient:
         finally:
             self.lidar_scan.close()  # Stop the LIDAR scanning
             with self.route_lock:
-                self.busy = False
+                pending_route = self.navigation.replacement_route
+                if pending_route is not None and self.navigation.current_state != "ERROR":
+                    self.navigation.replacement_route = None  # Clear the replacement route after taking it
+                else:
+                    pending_route = None
+                    self.navigation.replacement_route = None  # Clear the replacement route after taking it
+                    self.busy = False  # Mark the robot as not busy after completing the route
             self.current_node = self.navigation.current_node
+            if pending_route is not None:
+                new_route, new_route_id = pending_route
+                threading.Thread(target=self.run_navigation, args=(new_route,), daemon=True).start()
+                return
             if self.navigation.current_state == "IDLE":
                 self.send_status(state="IDLE", node=self.navigation.current_node)
 
@@ -161,6 +179,7 @@ class RobotClient:
             "robot_id": self.robot_id,
             "state": state,
             "node": node,
+            "route_id": self.navigation.route_id,  # Include the current route ID in the status message
             "battery_voltage": round(self.voltage, 2)  # Include battery voltage in the status message
         }
         self.client.publish(f"fleet/robots/{self.robot_id}/status", json.dumps(payload))
