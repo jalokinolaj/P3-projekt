@@ -53,13 +53,13 @@ def node_is_occupied(timetable, node, time):
     )
 
 
-def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_cost, turn_cost, timetable, start_time, time_cost):
+def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_cost, turn_cost, timetable, start_time, time_cost, start_direction=None):
     if node_is_occupied(timetable, start_node, start_time):
         return None
     if start_node != goal_node and permanent_node_key(goal_node) in timetable:
         return None
 
-    start_state = (start_node, None, start_time)  # (node, direction, time)
+    start_state = (start_node, start_direction, start_time)  # (node, direction, time)
     openSet = []
     
     h_start = heuristic(start_state, goal_node, node_coordinates)

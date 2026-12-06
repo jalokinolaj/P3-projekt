@@ -39,6 +39,7 @@ class FleetServer:
         self.robot_states = {}
         self.robot_queues = defaultdict(deque)
         self.robot_started = {}
+        self.pending_switch = {}
 
 
 
@@ -90,6 +91,16 @@ class FleetServer:
                     if robot_id not in self.fleet_manager.robot_home:
                         self.fleet_manager.register_robot(robot_id, node)
                     self.robot_nodes[robot_id] = node
+                    switch_node = self.pending_switch.get(robot_id)
+                    if switch_node is not None and node == switch_node:
+                        route_id = payload.get("route_id")
+                        if route_id == self.fleet_manager.route_ids.get(robot_id):
+                            self.pending_switch.pop(robot_id, None)
+                        elif node != switch_node:
+                            print(f"Robot {robot_id} has not reached the switch node yet. Current node: {node}, expected switch node: {switch_node}")
+                            self.pending_switch.pop(robot_id)
+                            self.return_home(robot_id)
+                            
                 print(f"Received status from robot {robot_id}: state={state}, node={node}")
 
                 
@@ -130,8 +141,18 @@ class FleetServer:
             elif "command" in topic:
                 if payload.get("command") == "reset":
                     self.reset_robot(robot_id, payload.get("node"))
+                elif payload.get("command") == "return_home":
+                    self.return_home(robot_id)
 
-
+    def command_robot(self, robot_id, command, node=None):
+        payload = {
+            "robot_id": robot_id,
+            "command": command
+        }
+        if node is not None:
+            payload["node"] = node
+        self.client.publish(f"fleet/robots/{robot_id}/command", json.dumps(payload))
+        print(f"Sent command to robot {robot_id}: {payload}")
 
     def process_next_in_queue(self, robot_id):
         if not self.robot_started.get(robot_id):
@@ -167,6 +188,14 @@ class FleetServer:
         self.robot_started[robot_id] = False
         print(f"Robot {robot_id} has completed all tasks and returned home. Marking as not started.")
 
+    def publish_route(self, robot_id, path):
+        route_id = self.fleet_manager.route_ids.get(robot_id)
+        topic = f"fleet/robots/{robot_id}/route"
+        route_json = json.dumps({"path": path, "route_id": route_id})
+        self.client.publish(topic, route_json)
+        self.robot_states[robot_id] = "MOVING"
+        print(f"Published route to robot {robot_id} on topic {topic}: {route_json}")
+
     def assign_route(self, robot_id, start_node, goal_node):
         self.fleet_manager.cleanup_past_reservations(self.current_time)
         route = self.fleet_manager.request_route(robot_id, start_node, goal_node, self.current_time)
@@ -174,17 +203,8 @@ class FleetServer:
             print(f"No available route for robot {robot_id} from {start_node} to {goal_node}.")
             return False
         
-        print(f"Assigned route to robot {robot_id}: {route}")
-        
-        # Publish the route to the MQTT broker
-        topic = f"fleet/robots/{robot_id}/route"
-        route_json = json.dumps({
-           "path": route,
-        })
-
-        self.client.publish(topic, route_json)
-        self.robot_states[robot_id] = "MOVING"
-        print(f"Published route to topic {topic}: {route_json}")
+        print(f"Assigning route to robot {robot_id} from {start_node} to {goal_node}: {route}")
+        self.publish_route(robot_id, route)
         return True
     
     def handle_robot_error(self, robot_id, last_known_node, expected_node):
@@ -205,6 +225,26 @@ class FleetServer:
             self.robot_nodes[robot_id] = confirmed_node
             self.robot_states[robot_id] = "IDLE"
             print(f"Robot {robot_id} has been reset to IDLE state and its queue cleared.")
+
+    def return_home(self, robot_id):
+        state = self.robot_states.get(robot_id)
+        if state == "ERROR":
+            print(f"Robot {robot_id} is in ERROR state. Cannot return home.")
+            return
+        self.robot_queues[robot_id].clear()
+        self.robot_started[robot_id] = True
+
+        if state == "IDLE":
+            self.process_next_in_queue(robot_id)
+            return
+
+        self.fleet_manager.cleanup_past_reservations(self.current_time)
+        route = self.fleet_manager.return_home(robot_id, self.current_time)
+        if route is None:
+            print(f"Robot {robot_id} could not find a path back to home.")
+            return
+        self.pending_switch[robot_id] = route[0][0]  # Store the first node of the new route as the switch node
+        self.publish_route(robot_id, route)
         
 
     def start(self):

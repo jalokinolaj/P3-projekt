@@ -20,9 +20,9 @@ class FleetManager:
     def register_robot(self, robot_id, node):
         self.robot_home.setdefault(robot_id, node)  # Set the home node for the robot
         self.shared_timetable[permanent_node_key(node)] = robot_id  # Reserve the home node in the timetable
-        
 
-    def request_route(self, robot_id, start_node, goal_node, start_time):
+    
+    def request_route(self, robot_id, start_node, goal_node, start_time, start_direction=None):
         old_path = self.active_paths.get(robot_id)
         self.remove_reservations(robot_id)  # Remove old reservations before calculating new path
 
@@ -35,6 +35,7 @@ class FleetManager:
             turn_cost=self.turn_cost,
             timetable=self.shared_timetable,
             start_time=start_time,
+            start_direction=start_direction,
             time_cost=self.time_cost
         )
 
@@ -47,6 +48,7 @@ class FleetManager:
         self.active_paths[robot_id] = path
         self.update_timetable(robot_id, path)
         return path
+    
     def expected_node(self, robot_id, current_time):
         path = self.active_paths.get(robot_id)
         if not path:
@@ -59,6 +61,23 @@ class FleetManager:
             else:
                 break
         return current  # If current_time is beyond the last time in the path, return the last node
+
+    @staticmethod
+    def _key_time(key):
+        if key[0] ==  'permanent_node':
+            return None
+        return key[3] if key[0] == 'edge' else key[1]  # Get the time from the key
+
+    def next_node_info(self, robot_id, current_time):
+        """returs the next node and the time when the robot is expected to be there, based on the active path."""
+        path = self.active_paths.get(robot_id)
+        if not path:
+            return None, None  # No active path for this robot
+
+        for i, (node, direction, time) in enumerate(path):
+            if time > current_time and (i == 0 or path[i-1][2] <= current_time):
+                return node, direction, time  # Return the next node and its expected time
+            return None, None  # If current_time is beyond the last time in the path, return None
 
     def update_timetable(self, robot_id, path):
         # Update the shared timetable with the robot's path
@@ -89,11 +108,48 @@ class FleetManager:
     def cleanup_past_reservations(self, current_time):
         # Remove reservations that are in the past
         for key in list(self.shared_timetable.keys()):
-            if key[0] == 'permanent_node':
-                continue  # Skip permanent node reservations
-            t = key[3] if key[0] == 'edge' else key[1]  # Get the time from the key
-            if t < current_time:
-                    del self.shared_timetable[key]
+            t = self._key_time(key)
+            if t is not None and t < current_time:
+                del self.shared_timetable[key]
+
+    def return_home(self, robot_id, current_time):
+        home_node = self.robot_home.get(robot_id)
+        if home_node is None:
+            print(f"No home node registered for robot {robot_id}.")
+            return None
+    
+        info = self.next_node_info(robot_id, current_time)
+        if info is None:
+            start_node = self.expected_node(robot_id, current_time)
+            if start_node is None or start_node == home_node:
+                print(f"Robot {robot_id} is already at home node {home_node}.")
+                return None
+
+
+
+        switch_node, heading, switch_time = info
+        if switch_node == home_node:
+            return None  # Robot is already at home
+
+        old_path = self.active_paths.get(robot_id)
+        old_route_id = self.route_ids.get(robot_id)
+        saved = {k: v for k, v in self.shared_timetable.items() if v == robot_id}
+        path = self.request_route(robot_id, switch_node, home_node, switch_time, start_direction=heading)
+
+        if path is None:
+            self.remove_reservations(robot_id)
+            self.shared_timetable.update(saved)  # Restore the old reservations
+            self.active_paths[robot_id] = old_path  # Restore the old path
+            self.route_ids[robot_id] = old_route_id  # Restore the old route ID
+            print(f"Robot {robot_id} could not find a path from {switch_node} to home node {home_node}. Restoring previous path.")
+            return None
+
+        for key, owner in saved.items():
+            t = self._key_time(key)
+            if t is not None and t < switch_time:
+                self.shared_timetable[key] = owner  # Restore the old reservations that are still valid
+        self.active_paths[robot_id] = [s for s in old_path if s[2] < switch_time] + path  # Combine the old path up to switch_time with the new path        
+        return path
 
     def block_nodes(self, robot_id, nodes):
         # Block the specified nodes for the robot in the shared timetable
