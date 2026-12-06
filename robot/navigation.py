@@ -34,7 +34,7 @@ class RobotNavigation:
     REVALIDATE_SCANS = 2
     WALL_CONFIRM_SCANS = 3  # Number of consecutive scans to confirm a wall is present
     OPEN_CONFIRM_SCANS = 4# Number of consecutive scans to confirm an opening is present
-    INTERSECTION_CREEP_SECONDS = 0.5  # Time to creep forward after detecting an intersection before stopping
+    INTERSECTION_CREEP_SECONDS = 0.4  # Time to creep forward after detecting an intersection before stopping
     def __init__(
         self,
         robot_id,
@@ -103,7 +103,7 @@ class RobotNavigation:
                 logging.error("Robot %s: Obstacle did not clear within %.2f seconds.", self.robot_id, self.OBSTACLE_MAX_WAIT)
                 return None  # Obstacle did not clear within the maximum wait time
             time.sleep(0.1)  # Wait for 100 milliseconds before checking again
-            self.reset_steering_state
+            self.reset_steering_state()
             return time.monotonic() - start_time  # Return the time waited for obstacle clearance
         
     def reset_steering_state(self):
@@ -114,6 +114,7 @@ class RobotNavigation:
         self._side_good_count = {"left": 0, "right": 0}
 
     def _filter_side(self, name, d, now):
+        """Filter side distance readings to determine if they are valid for steering correction."""
         valid = d is not None and d <= self.STEERING_MAX_DISTANCE_MM
         if not valid:
             if self._side_good[name]:
