@@ -57,7 +57,7 @@ class FleetServer:
 
     def on_connect(self, client, userdata, flags, rc):
         print("Connected to MQTT broker with result code " + str(rc))
-
+        #Subscribe to all robot topics using wildcards, wildcards are used for identifying the robot_id in the topic
         client.subscribe("fleet/robots/+/status")
         client.subscribe("fleet/robots/+/apriltag")
         client.subscribe("fleet/robots/+/error")
@@ -73,7 +73,7 @@ class FleetServer:
         except (json.JSONDecodeError, UnicodeDecodeError):
             print(f"Received invalid JSON payload on topic {topic}: {msg.payload}")
             return
-
+        # Extract the robot ID from the payload or the topic
         robot_id = payload.get("robot_id")
         topic_robot_id = topic.split("/")[2]
         robot_id = robot_id or topic_robot_id
@@ -90,11 +90,11 @@ class FleetServer:
                 if node is not None:
                     if robot_id not in self.fleet_manager.robot_home:
                         self.fleet_manager.register_robot(robot_id, node)
-                    self.robot_nodes[robot_id] = node
+                    self.robot_nodes[robot_id] = node# Update the robot's current node in the server's state
                     switch_node = self.pending_switch.get(robot_id)
                     if switch_node is not None and node == switch_node:
                         route_id = payload.get("route_id")
-                        if route_id == self.fleet_manager.route_ids.get(robot_id):
+                        if route_id == self.fleet_manager.route_ids.get(robot_id):# If the robot has reached the switch node and the route ID matches, clear the pending switch
                             self.pending_switch.pop(robot_id, None)
                         elif node != switch_node:
                             print(f"Robot {robot_id} has not reached the switch node yet. Current node: {node}, expected switch node: {switch_node}")
@@ -145,6 +145,7 @@ class FleetServer:
                     self.return_home(robot_id)
 
     def command_robot(self, robot_id, command, node=None):
+        """Send a command to a robot via MQTT. The command can be "reset" or "return_home". If the command is "reset", a node must be provided to reset the robot's position."""
         payload = {
             "robot_id": robot_id,
             "command": command

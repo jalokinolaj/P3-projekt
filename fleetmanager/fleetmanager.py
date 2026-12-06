@@ -37,15 +37,15 @@ class FleetManager:
             start_time=start_time,
             start_direction=start_direction,
             time_cost=self.time_cost
-        )
+        )# perform a modified A* search to find a path
 
-        if path is None:
+        if path is None: # if no path is found restore the old reservations and return None
             self.active_paths.pop(robot_id, None)
             self.shared_timetable[permanent_node_key(start_node)] = robot_id
             print(f"Robot {robot_id} could not find a path from {start_node} to {goal_node}.")
             return None
 
-        self.active_paths[robot_id] = path
+        self.active_paths[robot_id] = path #store the new path for the robot
         self.update_timetable(robot_id, path)
         return path
     
@@ -62,7 +62,7 @@ class FleetManager:
                 break
         return current  # If current_time is beyond the last time in the path, return the last node
 
-    @staticmethod
+    @staticmethod #Static method to get the time from a key in the timetable
     def _key_time(key):
         if key[0] ==  'permanent_node':
             return None
@@ -75,7 +75,7 @@ class FleetManager:
             return None, None  # No active path for this robot
 
         for i, (node, direction, time) in enumerate(path):
-            if time > current_time and (i == 0 or path[i-1][2] <= current_time):
+            if time > current_time and (i == 0 or path[i-1][2] <= current_time):# if the current time is between the time of the previous node and the time of the current node, return the current node and its expected time
                 return node, direction, time  # Return the next node and its expected time
             return None, None  # If current_time is beyond the last time in the path, return None
 
@@ -109,7 +109,7 @@ class FleetManager:
         # Remove reservations that are in the past
         for key in list(self.shared_timetable.keys()):
             t = self._key_time(key)
-            if t is not None and t < current_time:
+            if t is not None and t < current_time:# if the time of the reservation is in the past, remove it from the timetable
                 del self.shared_timetable[key]
 
     def return_home(self, robot_id, current_time):

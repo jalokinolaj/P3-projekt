@@ -62,15 +62,15 @@ def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_
     start_state = (start_node, start_direction, start_time)  # (node, direction, time)
     openSet = []
     
-    h_start = heuristic(start_state, goal_node, node_coordinates)
+    h_start = heuristic(start_state, goal_node, node_coordinates)#Heuristic for the start node, used to prioritize nodes in the open set
 
     counter = 0  # Initialize a counter to break ties in the priority queue
     heapq.heappush(openSet, (h_start, counter, start_state))  # Push a tuple of (priority, counter, state)
 
     came_from = {}
 
-    gScore = {start_state: 0}
-    fScore = {start_state: h_start}
+    gScore = {start_state: 0}#G score is the cost from start to the current node, initialized to 0 for the start node
+    fScore = {start_state: h_start}#F score is the estimated total cost from start to goal through the current node, initialized to heuristic for the start node
 
     open_set_states = {start_state}  # Keep track of states in the open set for quick membership testing
 
@@ -103,12 +103,13 @@ def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_
 
 
 
-        for neighbor_node, edge_data in adjacency_list[node_id].items():
+
+        for neighbor_node, edge_data in adjacency_list[node_id].items():# Iterate over the neighbors of the current node
             neighbor_dir = edge_data["direction"]
             edge_cost = edge_data["cost"]
 
             next_time_move = current_time + edge_cost
-            neighbor_state = (neighbor_node, neighbor_dir, next_time_move)
+            neighbor_state = (neighbor_node, neighbor_dir, next_time_move)#Check if the edge is blocked in the timetable for any time step between current_time and next_time_move
 
             edge_is_blocked = any(
                 timetable_key in timetable
@@ -134,8 +135,8 @@ def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_
                 fScore[neighbor_state] = gScore[neighbor_state] + heuristic(neighbor_state, goal_node, node_coordinates)
 
                 if neighbor_state not in open_set_states:
-                    counter += 1
-                    heapq.heappush(openSet, (fScore[neighbor_state], counter, neighbor_state))
+                    counter += 1# Increment the counter to break ties, so that the order of insertion is preserved for states with the same fScore
+                    heapq.heappush(openSet, (fScore[neighbor_state], counter, neighbor_state))# Push a tuple of (priority, counter, state) to break ties
                     open_set_states.add(neighbor_state)
 
     return None  # Return None if no path is found
