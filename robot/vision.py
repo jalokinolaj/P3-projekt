@@ -7,7 +7,7 @@ from pupil_apriltags import Detector
 
 class VisionSystem:
     def __init__(self):
-        self.detector = Detector(families='tag36h11')
+        self.detector = Detector(families='tag36h11', nthreads=1, quad_decimate=3.0)
         self.running = False
         self.thread = None
 
@@ -37,7 +37,9 @@ class VisionSystem:
         with self._lock:
             self._latest_tag = None
     def run(self):
+        period = 0.1
         while self.running:
+            t0 = time.monotonic()
             frame = self.camera.value
 
             if frame is None:
@@ -45,14 +47,12 @@ class VisionSystem:
                 continue
             gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             results = self.detector.detect(gray_frame)
+            tag = results[0].tag_id if results else None
 
             with self._lock:
-                if results:
-                    self._latest_tag = results[0].tag_id
-                else:
-                    self._latest_tag = None
+                self._latest_tag = tag
 
-                time.sleep(0.05)  # Add a small delay to reduce CPU usage
+            time.sleep(max(0, period - (time.monotonic() - t0)))
 
 
 

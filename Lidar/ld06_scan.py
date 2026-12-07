@@ -1,3 +1,4 @@
+import logging
 import struct
 from statistics import median
 import time
@@ -147,6 +148,7 @@ class LiDAR_Scan:
         self._lock = threading.Lock()  # Lock for thread-safe access to the serial port
         self._running = False  # Flag to control the background thread
         self._thread = None  # Background thread for reading scans
+        self._latest_time = None  # Timestamp of the latest scan received
 
     def start(self):
         """Open the serial port and prepare the scan iterator."""
@@ -169,17 +171,23 @@ class LiDAR_Scan:
                     break
                 with self._lock:
                     self._latest = scan
-        except Exception:
-            pass  # Handle exceptions silently for now
+                    self._latest_time = time.monotonic()  # Record the time when the latest scan was received
+        except Exception as e:
+            logging.error(f"Error in LiDAR reader thread: {e}")
+            with self._lock:
+                self._latest = None  # Clear the latest scan on error
 
     def get_latest_scan(self, wait=1.0):
         deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
+        while True:
             with self._lock:
-                if self._latest is not None:
-                    return self._latest
+                scan, timestamp = self._latest, self_latest_time
+            if scan is not None and (time.monotonic() - timestamp) <= wait:
+                return scan
+            if time.monotonic() > deadline:
+                return None
             time.sleep(0.01)
-        return None
+
     
     def close(self):
         self._running = False
