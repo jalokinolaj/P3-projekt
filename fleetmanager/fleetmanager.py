@@ -17,6 +17,7 @@ class FleetManager:
         self.shared_timetable = {}  # Shared timetable for all robots
         self.active_paths = {}  # Store active paths for each robot
         self.robot_home = {}  # Store home nodes for each robot
+        self.route_ids = {}  # Store route IDs for each robot
     def register_robot(self, robot_id, node):
         self.robot_home.setdefault(robot_id, node)  # Set the home node for the robot
         self.shared_timetable[permanent_node_key(node)] = robot_id  # Reserve the home node in the timetable
@@ -47,6 +48,7 @@ class FleetManager:
 
         self.active_paths[robot_id] = path #store the new path for the robot
         self.update_timetable(robot_id, path)
+        self.route_ids[robot_id] = self.route_ids.get(robot_id, 0) + 1
         return path
     
     def expected_node(self, robot_id, current_time):
