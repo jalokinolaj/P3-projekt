@@ -16,6 +16,7 @@ class FleetManager:
         self.time_cost = time_cost
         self.shared_timetable = {}  # Shared timetable for all robots
         self.active_paths = {}  # Store active paths for each robot
+        self.route_ids = {}
         self.robot_home = {}  # Store home nodes for each robot
     def register_robot(self, robot_id, node):
         self.robot_home.setdefault(robot_id, node)  # Set the home node for the robot
@@ -68,6 +69,24 @@ class FleetManager:
             return None
         return key[3] if key[0] == 'edge' else key[1]  # Get the time from the key
 
+    @staticmethod
+    def is_delivery(node):
+        return str(node).startswith("D")
+
+    def compress_route(self, route):
+        """Removes delivery nodes from the route, so they can be driven over without stopping, but keeps the time information for the next node."""
+        if len(route) < 2:
+            return route  # No compression needed for routes with less than 2 nodes
+        out = [route[0]]  # Start with the first node
+        for i in range(1, len(route) - 1):
+            node, direction, _ = route[i]
+            straight_through = direction == route[i + 1][1]
+            if self.is_delivery(node) and straight_through:
+                continue  # Skip this node if it's a delivery node and the robot is going straight through
+            out.append(route[i])  # Keep this node
+        out.append(route[-1])  # Always keep the last node
+        return out
+
     def next_node_info(self, robot_id, current_time):
         """returs the next node and the time when the robot is expected to be there, based on the active path."""
         path = self.active_paths.get(robot_id)
@@ -75,7 +94,7 @@ class FleetManager:
             return None, None  # No active path for this robot
 
         for i, (node, direction, time) in enumerate(path):
-            if time > current_time and (i == 0 or path[i-1][2] <= current_time):# if the current time is between the time of the previous node and the time of the current node, return the current node and its expected time
+            if time > current_time and (i == 0 or path[i-1][2] <= current_time) and not self.is_delivery(node):# if the current time is between the time of the previous node and the time of the current node, return the current node and its expected time
                 return node, direction, time  # Return the next node and its expected time
             return None, None  # If current_time is beyond the last time in the path, return None
 
