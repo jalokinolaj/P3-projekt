@@ -114,6 +114,8 @@ class RobotNavigation:
     def reset_steering_state(self):
         """Reset the steering state for PD control."""
         self._prev_error = 0.0
+        self._prev_mode = None  # Which walls were used last time: (left_valid, right_valid)
+        self._last_scan_time = None  # Timestamp of the last LiDAR scan used for steering
         self._hold_until = {"left": 0.0, "right": 0.0}
         self._side_good = {"left": False, "right": False}
         self._side_good_count = {"left": 0, "right": 0}
@@ -245,8 +247,16 @@ class RobotNavigation:
         if self.on_node_arrived is not None:
             self.on_node_arrived(None, delay=delay, route_id=self.route_id)
 
-    def drive_straight_with_lidar(self, left_distance, right_distance):
+    def drive_straight_with_lidar(self, left_distance, right_distance, scan_time=None):
         """Center between walls using PD control."""
+        # The loop runs faster than the LiDAR delivers scans. Only steer on a new scan,
+        # otherwise the same reading is counted twice (spiky derivative, false wall confirmation).
+        # The motors keep their last command in the meantime.
+        if scan_time is not None:
+            if scan_time == self._last_scan_time:
+                return
+            self._last_scan_time = scan_time
+
         now = time.monotonic()
         left_distance = self._filter_side("left", left_distance, now)
         right_distance = self._filter_side("right", right_distance, now)
@@ -259,6 +269,7 @@ class RobotNavigation:
         # If both sides are invalid, drive straight forward without correction
         if (not left_valid and not right_valid) or (holding and not (left_valid or right_valid)):
             self._prev_error = 0.0  # Reset the previous error for PD control
+            self._prev_mode = (False, False)
             self.motion.move_forward(speed=self.DRIVE_SPEED)
             return
 
@@ -273,6 +284,13 @@ class RobotNavigation:
         elif right_valid and right_distance is not None:
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
             distance_error = self.TARGET_HALF_WIDTH_MM - right_clamped
+
+        # When the set of visible walls changes (e.g. L-R -> L-270), the error jumps even though
+        # the robot didn't move. Start the derivative fresh so it doesn't kick to full correction.
+        mode = (left_valid, right_valid)
+        if mode != self._prev_mode:
+            self._prev_error = distance_error
+            self._prev_mode = mode
 
         # Calculate the error rate (derivative) for PD control
         error_rate = distance_error - self._prev_error
@@ -314,7 +332,7 @@ class RobotNavigation:
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
-                    self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"])
+                    self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"], dist.get("timestamp"))
 
                     if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
                         opened = False
@@ -366,7 +384,7 @@ class RobotNavigation:
 
         start_time = time.monotonic()
         delay_notified = False
-        self._prev_error = 0.0  # Reset the previous error for PD control
+        self.reset_steering_state()  # Start this segment with fresh steering state, like the intersection drive
         max_wait = duration_estimate * self.HARD_TIMEOUT_FACTOR + self.GRACEPERIODDELAY
         try:
             while True:
@@ -383,7 +401,7 @@ class RobotNavigation:
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
-                    self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"])
+                    self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"], dist.get("timestamp"))
                 
                 if not delay_notified and elapsed_time > duration_estimate + self.GRACEPERIODDELAY:
                     self.notify_delay(elapsed_time - duration_estimate)

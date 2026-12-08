@@ -178,14 +178,19 @@ class LiDAR_Scan:
                 self._latest = None  # Clear the latest scan on error
 
     def get_latest_scan(self, wait=0.2, max_age=0.5):
+        scan, _ = self._get_latest_scan_with_time(wait, max_age)
+        return scan
+
+    def _get_latest_scan_with_time(self, wait=0.2, max_age=0.5):
+        """Return (scan, timestamp) for the newest scan, or (None, None) if none is fresh enough."""
         deadline = time.monotonic() + wait
         while True:
             with self._lock:
-                scan, timestamp = self._latest, self_latest_time
+                scan, timestamp = self._latest, self._latest_time
             if scan is not None and (time.monotonic() - timestamp) <= max_age:
-                return scan
+                return scan, timestamp
             if time.monotonic() > deadline:
-                return None
+                return None, None
             time.sleep(0.01)
 
     
@@ -220,8 +225,8 @@ class LiDAR_Scan:
         return next(self.read_scans())
 
     def get_distance(self):
-        """Return a dictionary of distances: left, right, left_diagonal, right_diagonal, front."""
-        scan = self.get_latest_scan()
+        """Return a dictionary of distances: left, right, left_diagonal, right_diagonal, front, plus the scan timestamp."""
+        scan, timestamp = self._get_latest_scan_with_time()
         if scan is None:
             return None
         left, right = side_distance(scan, 10, self.mount_offset, self.min_confidence)
@@ -232,7 +237,8 @@ class LiDAR_Scan:
             "right": right,
             "left_diagonal": left_diag,
             "right_diagonal": right_diag,
-            "front": front
+            "front": front,
+            "timestamp": timestamp,  # When this scan was received; equal timestamps mean the same scan
         }
 
     def __enter__(self):
