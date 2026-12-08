@@ -1,4 +1,5 @@
 import logging
+import math
 import struct
 from statistics import median
 import time
@@ -107,6 +108,48 @@ def diagonal_distance(
             ]
             distances_by_diagonal.append(int(median(distances)) if distances else None)
         return tuple(distances_by_diagonal) #Return a tuple containing the median distances for the left and right diagonals, or None if no valid readings were found.
+
+
+WALL_X_MIN_MM = -300  # Look at wall points from 30 cm behind...
+WALL_X_MAX_MM = 400   # ...to 40 cm ahead of the robot (shelf ends repeat every ~65 cm, so one is always in view)
+WALL_Y_MIN_MM = 50    # Ignore points closer than this sideways (the robot itself / noise)
+WALL_Y_MAX_MM = 600   # Ignore points further than this sideways
+WALL_PERCENTILE = 0.25  # Low percentile = the corridor-facing side of the walls, not points further back
+WALL_MIN_POINTS = 5   # Need at least this many points on a side to trust it
+
+
+def side_wall_offset(
+    scan,
+    mount_offset=MOUNT_OFFSET,
+    min_confidence=MIN_CONFIDENCE,
+):
+    """Return (left_mm, right_mm): sideways distance from the robot to the walls on each side.
+
+    Unlike a single beam at a fixed angle, this uses every point beside the robot and converts it
+    to robot coordinates (x forward, y sideways). Short walls (shelf ends) with gaps between them
+    give the same sideways distance whatever angle they are seen at, so the reading doesn't change
+    just because the robot drives past a wall.
+    """
+    left, right = [], []
+    for angle, distance, confidence in scan:
+        if confidence < min_confidence:
+            continue
+        a = math.radians((angle - mount_offset) % 360)
+        x = distance * math.cos(a)  # forward
+        y = distance * math.sin(a)  # sideways: negative = left, positive = right
+        if not (WALL_X_MIN_MM <= x <= WALL_X_MAX_MM):
+            continue
+        if not (WALL_Y_MIN_MM <= abs(y) <= WALL_Y_MAX_MM):
+            continue
+        (right if y > 0 else left).append(abs(y))
+    result = []
+    for values in (left, right):
+        if len(values) < WALL_MIN_POINTS:
+            result.append(None)
+        else:
+            values.sort()
+            result.append(int(values[int(WALL_PERCENTILE * (len(values) - 1))]))
+    return tuple(result)
 
 
 def front_distance(
@@ -232,7 +275,10 @@ class LiDAR_Scan:
         left, right = side_distance(scan, 10, self.mount_offset, self.min_confidence)
         left_diag, right_diag = diagonal_distance(scan, 10, self.mount_offset, self.min_confidence)
         front = front_distance(scan, 10, self.mount_offset, self.min_confidence)
+        left_wall, right_wall = side_wall_offset(scan, self.mount_offset, self.min_confidence)
         return {
+            "left_wall": left_wall,  # Sideways distance to the left wall (used for steering)
+            "right_wall": right_wall,  # Sideways distance to the right wall (used for steering)
             "left": left,
             "right": right,
             "left_diagonal": left_diag,

@@ -35,24 +35,35 @@ class RobotMotion:
 
         return self.standard_voltage / current_voltage
 
-    def smooth_stop(self, left_speed, right_speed, steps=3, delay=0.015):
+    def _set_motors(self, left_speed, right_speed):
+        """Set both motors and remember the speeds, so smooth_stop knows where to ramp down from."""
+        self._last_speeds = (left_speed, right_speed)
+        self.robot.set_motors(left_speed, right_speed)
+
+    def smooth_stop(self, left_speed=None, right_speed=None, steps=8, delay=0.02):
+        """Ramp both wheels down together instead of cutting power at once.
+        An instant stop lets one wheel stop slightly before the other, which twists the robot.
+        Defaults to ramping down from the last commanded speeds (about 0.16 s in total)."""
+        if left_speed is None or right_speed is None:
+            left_speed, right_speed = getattr(self, "_last_speeds", (0.0, 0.0))
         for i in range(steps, 0, -1):
             factor = i / steps
             self.robot.set_motors(left_speed * factor, right_speed * factor)
             time.sleep(delay)
-        self.robot.stop()
+        self.stop()
 
     def stop(self):
+        self._last_speeds = (0.0, 0.0)
         self.robot.stop()
 
     def move_forward(self, speed=0.2):
-        self.robot.set_motors(speed, speed)
+        self._set_motors(speed, speed)
 
     def move_with_speeds(self, left_speed, right_speed):
-        self.robot.set_motors(left_speed, right_speed)
+        self._set_motors(left_speed, right_speed)
 
     def move_backward(self, speed=0.2):
-        self.robot.set_motors(-speed, -speed)
+        self._set_motors(-speed, -speed)
 
     def turn_90_left(self):
         multiplier = self.voltage_compensation_multiplier()

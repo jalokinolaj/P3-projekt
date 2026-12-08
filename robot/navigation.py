@@ -16,12 +16,12 @@ class RobotNavigation:
     GRACEPERIODDELAY = 3.0  # Grace period in seconds before notifying a delay
     INTERSECTION_THRESHOLD = 350
     OPEN_DISTANCE_THRESHOLD = 800  # Distance threshold in millimeters to consider a side as open
-    STEERING_KP = 0.00025  # Motor-speed adjustment per millimeter of side-distance error
+    STEERING_KP = 0.00035  # Motor-speed adjustment per millimeter of sideways wall-distance error (raised from 0.00025 when switching from 45-degree readings, which change ~1.4x more)
     STEERING_KD = 0.0005
-    MAX_STEERING_CORRECTION = 0.025
-    STEERING_MAX_DISTANCE_MM = 350  # Maximum distance in millimeters to consider for steering correction
+    MAX_STEERING_CORRECTION = 0.05  # Max wheel-speed difference is 2x this; 0.025 was too weak to undo a bad starting angle on short segments
+    STEERING_MAX_DISTANCE_MM = 350  # Maximum sideways wall distance in millimeters to consider for steering correction
     MAX_WALL_DIST_MM = 350
-    TARGET_HALF_WIDTH_MM = 270
+    TARGET_HALF_WIDTH_MM = 215  # Sideways distance to a wall when centered (corridor measured ~435 mm wide)
     STEERING_DEADBAND_MM = 15
     HARD_TIMEOUT_FACTOR = 3  # Factor to multiply the estimated duration for hard timeout
     DRIVE_SPEED = 0.2  # Default drive speed for the robot
@@ -332,7 +332,7 @@ class RobotNavigation:
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
-                    self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"], dist.get("timestamp"))
+                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"))
 
                     if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
                         opened = False
@@ -352,8 +352,7 @@ class RobotNavigation:
 
                         if open_count >= self.OPEN_CONFIRM_SCANS:
                             logging.info("Robot %s detected an intersection. Stopping.", self.robot_id)
-                            self.motion.move_forward(speed=self.DRIVE_SPEED)  # creep forward slightly to ensure the robot is near the midpoint of the intersection
-                            time.sleep(self.INTERSECTION_CREEP_SECONDS)  # Small delay to ensure robot is near midpoint of intersection before stopping
+                            self.creep_into_intersection()  # Creep forward to get near the midpoint of the intersection before stopping
                             return True  # Indicate that the robot has reached the intersection/node
 
 
@@ -367,13 +366,27 @@ class RobotNavigation:
 
                     time.sleep(0.05)  # Prevent busy waiting
         finally:
-            self.motion.stop()
+            self.motion.smooth_stop()  # Ramp down so the robot doesn't twist when stopping
             logging.info(
                 "Robot %s arrived at node %s. At duration: %.2f seconds.",
                 self.robot_id,
                 next_node,
                 elapsed_time,
             )
+    def creep_into_intersection(self):
+        """Drive forward for INTERSECTION_CREEP_SECONDS, still steering on any wall the LiDAR sees.
+        Before, this was blind (equal motor speeds), so the robot drifted in the intersection."""
+        creep_end = time.monotonic() + self.INTERSECTION_CREEP_SECONDS
+        while time.monotonic() < creep_end:
+            if self.obstacle.is_set():
+                return  # Something in front; the caller's finally stops the robot
+            dist = self.lidar_scan.get_distance() if self.lidar_scan else None
+            if dist is None:
+                self.motion.move_forward(speed=self.DRIVE_SPEED)
+            else:
+                self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"))
+            time.sleep(0.05)
+
     def run_routes(self):
         while self.pending_routes:
             self.navigate_route(self.pending_routes.pop(0))
@@ -401,7 +414,7 @@ class RobotNavigation:
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
-                    self.drive_straight_with_lidar(dist["left_diagonal"], dist["right_diagonal"], dist.get("timestamp"))
+                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"))
                 
                 if not delay_notified and elapsed_time > duration_estimate + self.GRACEPERIODDELAY:
                     self.notify_delay(elapsed_time - duration_estimate)
@@ -415,7 +428,7 @@ class RobotNavigation:
                 
                 time.sleep(0.1)
         finally:
-            self.motion.stop()
+            self.motion.smooth_stop()  # Ramp down so the robot doesn't twist when stopping
             logging.info("Robot %s has stopped.", self.robot_id)
 
 
