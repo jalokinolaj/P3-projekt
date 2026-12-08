@@ -148,7 +148,7 @@ class LiDAR_Scan:
         self._lock = threading.Lock()  # Lock for thread-safe access to the serial port
         self._running = False  # Flag to control the background thread
         self._thread = None  # Background thread for reading scans
-        self._latest_time = None  # Timestamp of the latest scan received
+        self._latest_time = 0.0  # Timestamp of the latest scan received
 
     def start(self):
         """Open the serial port and prepare the scan iterator."""
@@ -177,12 +177,12 @@ class LiDAR_Scan:
             with self._lock:
                 self._latest = None  # Clear the latest scan on error
 
-    def get_latest_scan(self, wait=1.0):
+    def get_latest_scan(self, wait=0.2, max_age=0.5):
         deadline = time.monotonic() + wait
         while True:
             with self._lock:
                 scan, timestamp = self._latest, self_latest_time
-            if scan is not None and (time.monotonic() - timestamp) <= wait:
+            if scan is not None and (time.monotonic() - timestamp) <= max_age:
                 return scan
             if time.monotonic() > deadline:
                 return None

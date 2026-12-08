@@ -15,7 +15,7 @@ class RobotNavigation:
 
     GRACEPERIODDELAY = 3.0  # Grace period in seconds before notifying a delay
     INTERSECTION_THRESHOLD = 350
-    OPEN_DISTANCE_THRESHOLD = 1100  # Distance threshold in millimeters to consider a side as open
+    OPEN_DISTANCE_THRESHOLD = 800  # Distance threshold in millimeters to consider a side as open
     STEERING_KP = 0.00025  # Motor-speed adjustment per millimeter of side-distance error
     STEERING_KD = 0.0005
     MAX_STEERING_CORRECTION = 0.025
