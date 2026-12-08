@@ -317,7 +317,7 @@ class RobotNavigation:
             right_clamped = min(right_distance, self.MAX_WALL_DIST_MM)
             distance_error = self.TARGET_HALF_WIDTH_MM - right_clamped
 
-        # When the set of visible walls changes (e.g. L-R -> L-270), the error jumps even though
+        # When the set of visible walls changes (e.g. L-R -> L-TARGET_HALF_WIDTH_MM), the error jumps even though
         # the robot didn't move. Start the derivative fresh so it doesn't kick to full correction.
         mode = (left_valid, right_valid)
         if mode != self._prev_mode:
@@ -357,7 +357,13 @@ class RobotNavigation:
         return None
 
     def _apply_correction(self, raw_correction, heading, left_distance, right_distance):
-        """Clamp the steering correction and set the wheel speeds (positive = turn left)."""
+        """Clamp the steering correction and set the wheel speeds (positive = turn left).
+
+        Sign convention for every steering term: positive = turn left (right wheel faster),
+        negative = turn right (left wheel faster). E.g. heading +5 (pointing right) or
+        L - R > 0 (closer to the right wall) both give a positive correction.
+        Steering only speeds up one wheel and never slows the other below DRIVE_SPEED.
+        """
         correction = max(-self.MAX_STEERING_CORRECTION, min(self.MAX_STEERING_CORRECTION, raw_correction))
         diff = 2 * correction
         left_speed = self.DRIVE_SPEED + max(0.0, -diff)
@@ -366,7 +372,12 @@ class RobotNavigation:
         print(f"H:{heading} L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
 
     def _fresh_heading(self, settle=0.15, timeout=1.0):
-        """Robot's angle to the shelf grid from a scan taken entirely after the robot stopped moving."""
+        """Robot's angle to the shelf grid from a scan taken entirely after the robot stopped moving.
+
+        A scan taken while turning is smeared and gives a wrong angle, so wait `settle` seconds
+        for the robot to stop, then use the first scan that started after that.
+        Returns None if no such scan arrives within `timeout` seconds.
+        """
         ready = time.monotonic() + settle
         deadline = ready + timeout
         while time.monotonic() < deadline:
@@ -397,8 +408,12 @@ class RobotNavigation:
                 return None
             if abs(heading) <= self.ALIGN_TOLERANCE_DEG or attempt == self.ALIGN_MAX_NUDGES:
                 break
+            # The last nudge didn't change the angle (too short to overcome friction): make the next one longer
             if previous is not None and abs(previous - heading) < 0.5:
                 boost *= 1.5
+            # Nudge length from the turn calibration: a 90-degree turn takes turn_*_duration seconds,
+            # so N degrees take N * duration / 90, limited to ALIGN_MIN/MAX_NUDGE_S.
+            # In practice even the shortest nudge turns ~13 degrees (the robot keeps rotating after the motors stop).
             if heading > 0:  # Pointing right -> turn left
                 seconds_per_deg = self.motion.turn_left_duration / 90.0
                 duration = min(self.ALIGN_MAX_NUDGE_S, max(self.ALIGN_MIN_NUDGE_S, abs(heading) * seconds_per_deg * boost))
