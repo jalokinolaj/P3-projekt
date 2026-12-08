@@ -23,6 +23,13 @@ class RobotNavigation:
     MAX_WALL_DIST_MM = 350
     TARGET_HALF_WIDTH_MM = 215  # Sideways distance to a wall when centered (corridor measured ~435 mm wide)
     STEERING_DEADBAND_MM = 15
+    HEADING_KP = 0.003  # Correction per degree of angle to the shelves (15 degrees -> 0.045, near the max)
+    HEADING_DEADBAND_DEG = 1.5  # Ignore angles smaller than this
+    LATERAL_MAX_HEADING_DEG = 10  # Only center on the walls when the angle is below this
+    ALIGN_TOLERANCE_DEG = 6.0  # After a turn, straighten up until within this angle (one nudge turns ~13 deg, so smaller is unreachable; steering fixes the rest)
+    ALIGN_MAX_NUDGES = 4  # Give up straightening after this many small turns
+    ALIGN_MIN_NUDGE_S = 0.04  # Shortest / longest single straightening turn in seconds
+    ALIGN_MAX_NUDGE_S = 0.15
     HARD_TIMEOUT_FACTOR = 3  # Factor to multiply the estimated duration for hard timeout
     DRIVE_SPEED = 0.2  # Default drive speed for the robot
     DEFAULT_STEP_SECONDS = 1.0  # Default duration for each step in seconds
@@ -34,7 +41,11 @@ class RobotNavigation:
     REVALIDATE_SCANS = 2
     WALL_CONFIRM_SCANS = 3  # Number of consecutive scans to confirm a wall is present
     OPEN_CONFIRM_SCANS = 4# Number of consecutive scans to confirm an opening is present
-    INTERSECTION_CREEP_SECONDS = 0.4  # Time to creep forward after detecting an intersection before stopping
+    INTERSECTION_CREEP_SECONDS = 0.32  # Fallback: time to creep forward after detecting an intersection if the LiDAR sees no opening (was 0.4; smooth_stop's ramp-down adds ~0.08 s worth of distance)
+    INTERSECTION_CREEP_MAX_SECONDS = 0.8  # Never creep longer than this, even if the opening's middle isn't reached
+    OPENING_STOP_MARGIN_MM = 70  # Stop when the middle of the intersection is this close ahead. Measured: ~57 mm from decision to standstill, plus half a scan of travel (~14 mm) since the check runs once per scan
+    HEADING_MAX_JUMP_DEG = 10  # The robot can't turn more than this between two scans; bigger jumps are measurement errors
+    OPENING_ARM_EXTRA_MM = 50  # The opening must first be seen at least this much further ahead than the stop margin
     def __init__(
         self,
         robot_id,
@@ -116,6 +127,8 @@ class RobotNavigation:
         self._prev_error = 0.0
         self._prev_mode = None  # Which walls were used last time: (left_valid, right_valid)
         self._last_scan_time = None  # Timestamp of the last LiDAR scan used for steering
+        self._prev_heading = None  # Last accepted angle to the shelf grid
+        self._heading_candidate = None  # A jumped angle waiting for a second scan to confirm it
         self._hold_until = {"left": 0.0, "right": 0.0}
         self._side_good = {"left": False, "right": False}
         self._side_good_count = {"left": 0, "right": 0}
@@ -227,6 +240,8 @@ class RobotNavigation:
                 self.motion.turn_90_right()
             elif delta == 3:
                 self.motion.turn_90_left()
+            if delta != 0:
+                self.align_to_grid()  # Timed turns can be ~15 degrees off; straighten up using the LiDAR
         except ValueError as error:
             logging.error(
                 "Robot %s encountered an unknown direction: %s",
@@ -247,8 +262,13 @@ class RobotNavigation:
         if self.on_node_arrived is not None:
             self.on_node_arrived(None, delay=delay, route_id=self.route_id)
 
-    def drive_straight_with_lidar(self, left_distance, right_distance, scan_time=None):
-        """Center between walls using PD control."""
+    def drive_straight_with_lidar(self, left_distance, right_distance, scan_time=None, heading=None):
+        """Keep the robot parallel to the shelves (heading) and centered between the walls (PD control).
+
+        heading: robot's angle to the shelf grid in degrees (+ = pointing right), from the LiDAR.
+        Steering on the angle is the main term, so the robot can't turn itself far off course.
+        The sideways (centering) correction is only used while the robot is nearly straight.
+        """
         # The loop runs faster than the LiDAR delivers scans. Only steer on a new scan,
         # otherwise the same reading is counted twice (spiky derivative, false wall confirmation).
         # The motors keep their last command in the meantime.
@@ -257,6 +277,7 @@ class RobotNavigation:
                 return
             self._last_scan_time = scan_time
 
+        heading = self._plausible_heading(heading)
         now = time.monotonic()
         left_distance = self._filter_side("left", left_distance, now)
         right_distance = self._filter_side("right", right_distance, now)
@@ -264,13 +285,24 @@ class RobotNavigation:
 
         left_valid = left_distance is not None
         right_valid = right_distance is not None
-        holding = now < max(self._hold_until.values())
 
-        # If both sides are invalid, drive straight forward without correction
-        if (not left_valid and not right_valid) or (holding and not (left_valid or right_valid)):
+        # Angle correction: positive heading (pointing right) -> positive correction (turn left)
+        heading_correction = 0.0
+        if heading is not None and abs(heading) > self.HEADING_DEADBAND_DEG:
+            heading_correction = heading * self.HEADING_KP
+
+        # Only center on the walls while nearly straight; at a larger angle, fix the angle first
+        if heading is not None and abs(heading) > self.LATERAL_MAX_HEADING_DEG:
+            left_valid = right_valid = False
+
+        # No usable walls: only correct the angle (or drive straight if there is no angle either)
+        if not left_valid and not right_valid:
             self._prev_error = 0.0  # Reset the previous error for PD control
             self._prev_mode = (False, False)
-            self.motion.move_forward(speed=self.DRIVE_SPEED)
+            if heading_correction == 0.0:
+                self.motion.move_forward(speed=self.DRIVE_SPEED)
+                return
+            self._apply_correction(heading_correction, heading, left_distance, right_distance)
             return
 
         # Calculate the distance error based on valid side distances
@@ -297,19 +329,87 @@ class RobotNavigation:
         self._prev_error = distance_error
 
         if abs(distance_error) <= self.STEERING_DEADBAND_MM and abs(error_rate) < 5:
-            correction = 0.0
+            lateral_correction = 0.0
         else:
-            raw_correction = (distance_error * self.STEERING_KP) + (error_rate * self.STEERING_KD)
-            correction = max(
-                -self.MAX_STEERING_CORRECTION,
-                min(self.MAX_STEERING_CORRECTION, raw_correction),
-            )
+            lateral_correction = (distance_error * self.STEERING_KP) + (error_rate * self.STEERING_KD)
 
+        self._apply_correction(lateral_correction + heading_correction, heading, left_distance, right_distance)
+
+    def _plausible_heading(self, heading):
+        """Return the angle, or None if it jumped more than the robot can physically turn in one scan.
+
+        Something that isn't part of the shelf grid (a person, a box, a curved wall) can fool the angle
+        measurement for a scan. A jump is only accepted once a second scan agrees with it, so a real
+        change (e.g. after the robot was moved) is still picked up one scan later.
+        """
+        if heading is None:
+            return None
+        if self._prev_heading is None or abs(heading - self._prev_heading) <= self.HEADING_MAX_JUMP_DEG:
+            self._prev_heading = heading
+            self._heading_candidate = None
+            return heading
+        if self._heading_candidate is not None and abs(heading - self._heading_candidate) <= self.HEADING_MAX_JUMP_DEG:
+            self._prev_heading = heading
+            self._heading_candidate = None
+            return heading
+        self._heading_candidate = heading
+        print(f"Ignoring angle jump {self._prev_heading} -> {heading}")
+        return None
+
+    def _apply_correction(self, raw_correction, heading, left_distance, right_distance):
+        """Clamp the steering correction and set the wheel speeds (positive = turn left)."""
+        correction = max(-self.MAX_STEERING_CORRECTION, min(self.MAX_STEERING_CORRECTION, raw_correction))
         diff = 2 * correction
         left_speed = self.DRIVE_SPEED + max(0.0, -diff)
         right_speed = self.DRIVE_SPEED + max(0.0, diff)
         self.motion.move_with_speeds(left_speed, right_speed)
-        print(f"L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
+        print(f"H:{heading} L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
+
+    def _fresh_heading(self, settle=0.15, timeout=1.0):
+        """Robot's angle to the shelf grid from a scan taken entirely after the robot stopped moving."""
+        ready = time.monotonic() + settle
+        deadline = ready + timeout
+        while time.monotonic() < deadline:
+            dist = self.lidar_scan.get_distance()
+            # A scan's timestamp is when it finished; one scan takes ~0.1 s
+            if dist is not None and dist.get("timestamp") is not None and dist["timestamp"] >= ready + 0.1:
+                return dist.get("heading")
+            time.sleep(0.02)
+        return None
+
+    def align_to_grid(self):
+        """Turn in small steps until the robot is parallel to the shelves.
+
+        The 90-degree turns are timed, so they can end up ~15 degrees off. This measures the
+        remaining angle with the LiDAR and corrects it, without touching the turn calibration.
+        Returns the final angle in degrees, or None if it couldn't be measured.
+        """
+        if self.lidar_scan is None:
+            return None
+        heading = None
+        boost = 1.0  # Grows if a nudge was too short to move the robot at all
+        # One more measurement than nudges, so the loop always ends on a measurement, never on an unchecked nudge
+        for attempt in range(self.ALIGN_MAX_NUDGES + 1):
+            previous = heading
+            heading = self._fresh_heading()
+            if heading is None:
+                logging.warning("Robot %s could not measure its angle to align after turning.", self.robot_id)
+                return None
+            if abs(heading) <= self.ALIGN_TOLERANCE_DEG or attempt == self.ALIGN_MAX_NUDGES:
+                break
+            if previous is not None and abs(previous - heading) < 0.5:
+                boost *= 1.5
+            if heading > 0:  # Pointing right -> turn left
+                seconds_per_deg = self.motion.turn_left_duration / 90.0
+                duration = min(self.ALIGN_MAX_NUDGE_S, max(self.ALIGN_MIN_NUDGE_S, abs(heading) * seconds_per_deg * boost))
+                self.motion.nudge_left(speed=self.motion.turn_left_speed, duration=duration)
+            else:  # Pointing left -> turn right
+                seconds_per_deg = self.motion.turn_right_duration / 90.0
+                duration = min(self.ALIGN_MAX_NUDGE_S, max(self.ALIGN_MIN_NUDGE_S, abs(heading) * seconds_per_deg * boost))
+                self.motion.nudge_right(speed=self.motion.turn_right_speed, duration=duration)
+        logging.info("Robot %s aligned to the shelves: %.1f degrees off.", self.robot_id, heading)
+        print(f"Aligned: heading {heading}")
+        return heading
 
     def drive_forward_until_intersection_node(self, next_node, duration_estimate):
         """Drive to the next node, then publish that arrival."""
@@ -319,6 +419,7 @@ class RobotNavigation:
         wall_count = {"left": 0, "right": 0}  # Count of consecutive wall detections
         armed = {"left": False, "right": False}  # Track whether the robot is armed to detect an intersection on each side
         open_count = 0  # Count of consecutive intersection detections
+        opening_armed = False  # Set once the next intersection's opening is seen clearly ahead (LiDAR stop)
         self.reset_steering_state()
         try:
             while True:
@@ -332,9 +433,20 @@ class RobotNavigation:
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
-                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"))
+                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
 
                     if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
+                        # LiDAR stop: the opening of the next intersection is seen ahead well before the
+                        # 90-degree check below confirms it, so stop as soon as its middle is close enough.
+                        # Only armed once an opening was clearly ahead, so the intersection we just left can't trigger it.
+                        center = dist.get("opening_center")
+                        if center is not None and center > self.OPENING_STOP_MARGIN_MM + self.OPENING_ARM_EXTRA_MM:
+                            opening_armed = True
+                        if opening_armed and center is not None and center <= self.OPENING_STOP_MARGIN_MM:
+                            logging.info("Robot %s reached the middle of the intersection (LiDAR). Stopping.", self.robot_id)
+                            print(f"Middle of intersection: opening center {center} mm ahead, stopping")
+                            return True
+
                         opened = False
                         for side in ["left", "right"]:
                             d = dist[side]
@@ -374,18 +486,34 @@ class RobotNavigation:
                 elapsed_time,
             )
     def creep_into_intersection(self):
-        """Drive forward for INTERSECTION_CREEP_SECONDS, still steering on any wall the LiDAR sees.
-        Before, this was blind (equal motor speeds), so the robot drifted in the intersection."""
-        creep_end = time.monotonic() + self.INTERSECTION_CREEP_SECONDS
-        while time.monotonic() < creep_end:
+        """Drive forward until the robot is in the middle of the intersection, still steering.
+
+        The LiDAR sees the shelf corners on both sides of the opening; the robot stops when the middle
+        of that opening is OPENING_STOP_MARGIN_MM ahead (the distance it still rolls while stopping).
+        A timed creep was battery-dependent and overshot by 5-10 cm. If no opening is visible,
+        it falls back to the timed creep (INTERSECTION_CREEP_SECONDS).
+        """
+        start = time.monotonic()
+        while True:
+            now = time.monotonic()
             if self.obstacle.is_set():
                 return  # Something in front; the caller's finally stops the robot
             dist = self.lidar_scan.get_distance() if self.lidar_scan else None
+            center = dist.get("opening_center") if dist else None
+            if center is not None and center <= self.OPENING_STOP_MARGIN_MM:
+                print(f"Middle of intersection: opening center {center} mm ahead, stopping")
+                return
+            if center is None and now - start >= self.INTERSECTION_CREEP_SECONDS:
+                print("No opening visible, stopped after timed creep")
+                return
+            if now - start >= self.INTERSECTION_CREEP_MAX_SECONDS:
+                print("Creep time limit reached, stopping")
+                return
             if dist is None:
                 self.motion.move_forward(speed=self.DRIVE_SPEED)
             else:
-                self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"))
-            time.sleep(0.05)
+                self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
+            time.sleep(0.02)
 
     def run_routes(self):
         while self.pending_routes:
@@ -414,7 +542,7 @@ class RobotNavigation:
                 if dist is None:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
-                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"))
+                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
                 
                 if not delay_notified and elapsed_time > duration_estimate + self.GRACEPERIODDELAY:
                     self.notify_delay(elapsed_time - duration_estimate)
