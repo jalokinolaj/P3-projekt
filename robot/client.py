@@ -27,6 +27,9 @@ class RobotClient:
         self.vision = VisionSystem()
         self.lidar_scan = LiDAR_Scan()
         self.busy = False  # Flag to indicate if the robot is currently busy navigating a route
+        self.permission = threading.Event()  # Set when the server says the robot may drive into self.requested_node
+        self.requested_node = None
+        self.wait_cancelled = False  # Set when a new route arrives while the robot waits for permission
         self.navigation = RobotNavigation(
             robot_id,
             self.vision,
@@ -36,6 +39,7 @@ class RobotClient:
             on_error=self.on_error,
             start_direction=start_direction,
             home_direction=home_direction,
+            request_node=self.request_node,
         )
         self.navigation.home_node = start_node  # Routes ending at the start node stop on its intersection and turn to face home_direction
         self.voltage = get_voltage()
@@ -90,6 +94,7 @@ class RobotClient:
             print(f"Robot {self.robot_id} connected successfully to MQTT broker!")
             client.subscribe(f"fleet/robots/{self.robot_id}/route")
             client.subscribe(f"fleet/robots/{self.robot_id}/command")
+            client.subscribe(f"fleet/robots/{self.robot_id}/grant")
         else:
             print(f"Failed to connect, return code {reason_code}")
 
@@ -99,6 +104,11 @@ class RobotClient:
             payload = json.loads(msg.payload.decode())
         except json.JSONDecodeError:
             logging.error("Robot %s received invalid JSON on topic %s: %s", self.robot_id, topic, msg.payload)
+            return
+        if "grant" in topic:
+            if payload.get("node") == self.requested_node:
+                logging.info("Robot %s may drive into %s.", self.robot_id, self.requested_node)
+                self.permission.set()
             return
         if "route" in topic:
             path = payload.get("path")
@@ -110,6 +120,8 @@ class RobotClient:
                     error_state = True
                 elif self.busy:
                     self.navigation.on_new_route(path, route_id)  # Pass the new route to the navigation system
+                    self.wait_cancelled = True  # If it's waiting for permission, stop waiting and take the new route
+                    self.permission.set()
                     return
                 else:
                     self.busy = True
@@ -191,6 +203,23 @@ class RobotClient:
         self.client.publish(f"fleet/robots/{self.robot_id}/status", json.dumps(payload))
         logging.info("->Send status: state=%s, node=%s, battery_voltage=%s", state, node, round(self.voltage, 2))
 
+    def request_node(self, node, timeout):
+        """Ask the server whether this robot may drive into `node` and wait for its yes.
+        False if none came within `timeout` s, or if a new route arrived while waiting."""
+        self.permission.clear()
+        self.wait_cancelled = False
+        self.requested_node = node
+        self.client.publish(f"fleet/robots/{self.robot_id}/request_node", json.dumps({"robot_id": self.robot_id, "node": node}))
+        deadline = time.monotonic() + timeout
+        while not self.permission.wait(timeout=min(5.0, max(0.0, deadline - time.monotonic()))):
+            if time.monotonic() >= deadline or self.stop_event.is_set():
+                return False
+            logging.info("Robot %s is waiting for permission to drive into %s.", self.robot_id, node)
+        if self.wait_cancelled:
+            self.wait_cancelled = False
+            return False
+        return True
+
     def send_destination(self, node):
         payload = {
             "robot_id": self.robot_id,
@@ -222,7 +251,6 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-<<<<<<< HEAD
     # Everything robot-specific comes from this robot's own config.py (see "Adding a new robot" in README.md):
     #   ROBOT_ID        picks its calibration (data/calibration_data.py) and MQTT topics
     #   START_NODE      where it starts and returns home              (default "S0"; robot 1: "S1")
@@ -234,9 +262,6 @@ if __name__ == "__main__":
         start_direction=globals().get("START_DIRECTION", "NORTH"),
         home_direction=globals().get("HOME_DIRECTION", "NORTH"),
     )
-=======
-    robot = RobotClient("Robot_1", start_node="S0")  # ROBOT_ID from config.py: picks this robot's calibration and MQTT topics
->>>>>>> a06cb8da37ddb2b86901f139c5dc7b666ca77ef4
     signal.signal(signal.SIGTERM, robot.handle_sigterm)
     robot.run()
 
