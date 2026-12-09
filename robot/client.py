@@ -219,7 +219,9 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-    robot = RobotClient(ROBOT_ID, start_node="S0")  # ROBOT_ID from config.py: picks this robot's calibration and MQTT topics
+    # Both come from this robot's own config.py: ROBOT_ID picks its calibration and MQTT topics,
+    # START_NODE is where it starts and returns home (robot 1: "S1"; defaults to "S0" if not set)
+    robot = RobotClient(ROBOT_ID, start_node=globals().get("START_NODE", "S0"))
     signal.signal(signal.SIGTERM, robot.handle_sigterm)
     robot.run()
 
