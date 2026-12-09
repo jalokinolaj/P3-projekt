@@ -1,4 +1,4 @@
-ROBOT_ID = "robot_1"
+ROBOT_ID = "robot_2"
 MQTT_BROKER = "172.20.10.4"  # Din Windows IP
 MQTT_PORT = 1883
 

@@ -35,24 +35,38 @@ class RobotMotion:
 
         return self.standard_voltage / current_voltage
 
-    def smooth_stop(self, left_speed, right_speed, steps=3, delay=0.015):
-        for i in range(steps, 0, -1):
+    def _set_motors(self, left_speed, right_speed):
+        """Set both motors and remember the speeds, so smooth_stop knows where to ramp down from."""
+        self._last_speeds = (left_speed, right_speed)
+        self.robot.set_motors(left_speed, right_speed)
+
+    def smooth_stop(self, left_speed=None, right_speed=None, steps=4, delay=0.005):
+        """Ramp both wheels down together instead of cutting power at once.
+        An instant stop lets one wheel stop slightly before the other, which twists the robot.
+        Both wheels ramp from their average speed, so the robot doesn't keep turning while it stops.
+        Each motor command takes ~20 ms (I2C), so only a few steps: about 0.1 s in total.
+        Defaults to ramping down from the last commanded speeds."""
+        if left_speed is None or right_speed is None:
+            left_speed, right_speed = getattr(self, "_last_speeds", (0.0, 0.0))
+        speed = (left_speed + right_speed) / 2.0
+        for i in range(steps - 1, 0, -1):  # e.g. 75%, 50%, 25%, then stop
             factor = i / steps
-            self.robot.set_motors(left_speed * factor, right_speed * factor)
+            self.robot.set_motors(speed * factor, speed * factor)
             time.sleep(delay)
-        self.robot.stop()
+        self.stop()
 
     def stop(self):
+        self._last_speeds = (0.0, 0.0)
         self.robot.stop()
 
     def move_forward(self, speed=0.2):
-        self.robot.set_motors(speed, speed)
+        self._set_motors(speed, speed)
 
     def move_with_speeds(self, left_speed, right_speed):
-        self.robot.set_motors(left_speed, right_speed)
+        self._set_motors(left_speed, right_speed)
 
     def move_backward(self, speed=0.2):
-        self.robot.set_motors(-speed, -speed)
+        self._set_motors(-speed, -speed)
 
     def turn_90_left(self):
         multiplier = self.voltage_compensation_multiplier()

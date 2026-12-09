@@ -34,6 +34,7 @@ class RobotClient:
             on_node_arrived=self.on_node_arrived,
             on_error=self.on_error
         )
+        self.navigation.home_node = start_node
         self.voltage = get_voltage()
         # Bruger VERSION2 for at undgå deprecation warning
         '''self.client = mqtt.Client(
@@ -158,7 +159,7 @@ class RobotClient:
         )
         self.send_status(state="ERROR", node=last_known_node)
     
-    def on_node_arrived(self, node, is_goal=False, delay=None):
+    def on_node_arrived(self, node, is_goal=False, delay=None, route_id=None):
         if delay is not None:
             logging.warning("Robot %s experienced a delay of %.2f seconds at node %s.", self.robot_id, delay, node)
             logging.info("Robot %s arrived at node %s. Goal: %s", self.robot_id, node, is_goal)

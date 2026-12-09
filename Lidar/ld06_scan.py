@@ -1,4 +1,6 @@
 import logging
+import math
+import numpy as np
 import struct
 from statistics import median
 import time
@@ -109,6 +111,149 @@ def diagonal_distance(
         return tuple(distances_by_diagonal) #Return a tuple containing the median distances for the left and right diagonals, or None if no valid readings were found.
 
 
+WALL_X_MIN_MM = -300  # Look at wall points from 30 cm behind...
+WALL_X_MAX_MM = 400   # ...to 40 cm ahead of the robot (shelf ends repeat every ~65 cm, so one is always in view)
+WALL_Y_MIN_MM = 50    # Ignore points closer than this sideways (the robot itself / noise)
+WALL_Y_MAX_MM = 600   # Ignore points further than this sideways
+WALL_CLUSTER_MM = 25  # A wall face = at least WALL_MIN_POINTS points within this sideways band
+WALL_MIN_POINTS = 4   # Fewer points than this is treated as noise, not a wall
+CROSSING_BAND_MM = 30  # Ignore points within this distance (along the corridor) of a wall crossing the path
+
+OPENING_BAND_MM = 200          # Look for shelf corners from the wall line up to this far beyond it
+OPENING_X_RANGE_MM = 600       # ...and within this distance ahead of / behind the robot
+OPENING_MIN_WIDTH_MM = 250     # A gap in the side wall at least this long counts as an intersection
+OPENING_EDGE_POINTS = 3        # Points needed to trust a corner (ignores single stray points)
+OPENING_DEFAULT_WALL_MM = 200  # Wall distance to assume on a side where no wall was measured
+
+HEADING_MAX_RANGE_MM = 1200  # Only use points this close to find the robot's angle to the shelf grid
+HEADING_BIN_MM = 20          # Histogram bin size used to score how well the points line up with the grid
+HEADING_MIN_POINTS = 30      # Too few points -> no angle estimate
+
+
+def scan_to_xy(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE, max_range=None):
+    """Convert a scan to numpy arrays in robot coordinates (mm).
+    x = forward, y = sideways (negative = left, positive = right)."""
+    angles, dists = [], []
+    for angle, distance, confidence in scan:
+        if confidence < min_confidence:
+            continue
+        if max_range is not None and distance > max_range:
+            continue
+        angles.append(angle)
+        dists.append(distance)
+    a = np.radians((np.array(angles, dtype=float) - mount_offset) % 360)
+    d = np.array(dists, dtype=float)
+    return d * np.cos(a), d * np.sin(a)
+
+
+def _rotate(x, y, heading_deg):
+    t = math.radians(heading_deg)
+    c, s = math.cos(t), math.sin(t)
+    return c * x - s * y, s * x + c * y
+
+
+def _grid_score(x, y, heading_deg):
+    """How sharply the points line up in x and y after rotating by heading_deg (higher = better aligned)."""
+    xr, yr = _rotate(x, y, heading_deg)
+    offset = HEADING_MAX_RANGE_MM + HEADING_BIN_MM  # keep bin indices positive
+    hx = np.bincount(((xr + offset) // HEADING_BIN_MM).astype(int))
+    hy = np.bincount(((yr + offset) // HEADING_BIN_MM).astype(int))
+    return int((hx * hx).sum() + (hy * hy).sum())
+
+
+def grid_heading(x, y):
+    """Robot's angle to the shelf grid in degrees, in (-45, 45].
+
+    The shelves form a right-angled grid, so the walls line up best (sharpest histograms of x and y)
+    when the points are rotated by the robot's angle. Positive = the robot points to the right
+    (clockwise) of the corridor, negative = to the left. Returns None if there are too few points.
+    """
+    if len(x) < HEADING_MIN_POINTS:
+        return None
+    coarse = max(range(-44, 46, 2), key=lambda h: _grid_score(x, y, h))
+    fine_steps = [coarse + 0.25 * k for k in range(-8, 9)]
+    best = max(fine_steps, key=lambda h: _grid_score(x, y, h))
+    if best > 45:
+        best -= 90
+    elif best <= -45:
+        best += 90
+    return best
+
+
+def _nearest_face(values):
+    """Sideways distance of the nearest group of points that looks like a wall face (sorted input)."""
+    n = len(values)
+    for i in range(n - WALL_MIN_POINTS + 1):
+        if values[i + WALL_MIN_POINTS - 1] - values[i] <= WALL_CLUSTER_MM:
+            j = int(np.searchsorted(values, values[i] + WALL_CLUSTER_MM, side="right"))
+            return int(np.median(values[i:j]))
+    return None
+
+
+def _opening_center(x, y, left, right):
+    """Position along the corridor (mm, + = ahead of the robot) of the middle of a side opening, or None.
+
+    At an intersection the side walls stop: there's a shelf corner behind the robot and the next
+    shelf corner ahead. The middle of that gap is the middle of the intersection. Uses grid-aligned
+    points, and averages both sides if both have an opening.
+    """
+    centers = []
+    for sign, wall in ((-1, left), (1, right)):
+        ref = wall if wall is not None else OPENING_DEFAULT_WALL_MM
+        s = sign * y
+        band = (s >= ref - 30) & (s <= ref + OPENING_BAND_MM) & (np.abs(x) <= OPENING_X_RANGE_MM)
+        xb = x[band]
+        behind = np.sort(xb[xb < 0])
+        ahead = np.sort(xb[xb >= 0])
+        if len(behind) < OPENING_EDGE_POINTS or len(ahead) < OPENING_EDGE_POINTS:
+            continue
+        # Skip the few nearest points on each edge so a single stray point can't fake/close a gap
+        behind_edge = behind[-OPENING_EDGE_POINTS]
+        ahead_edge = ahead[OPENING_EDGE_POINTS - 1]
+        if ahead_edge - behind_edge >= OPENING_MIN_WIDTH_MM:
+            centers.append((behind_edge + ahead_edge) / 2.0)
+    return int(np.mean(centers)) if centers else None
+
+
+def scan_geometry(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE):
+    """Return (heading_deg, left_mm, right_mm, opening_center_mm).
+
+    heading_deg: robot's angle to the shelf grid (see grid_heading), or None.
+    left_mm / right_mm: sideways distance to the nearest wall face on each side, measured along the
+    grid rather than the robot's own axis, so a crooked robot still gets the true distance.
+    Short walls (shelf ends) with gaps between them give the same value whatever angle they are seen at.
+    opening_center_mm: where the middle of a side opening (intersection) is along the corridor, or None.
+    """
+    x, y = scan_to_xy(scan, mount_offset, min_confidence, HEADING_MAX_RANGE_MM)
+    heading = grid_heading(x, y)
+    if heading is not None:
+        x, y = _rotate(x, y, heading)
+    in_x = (x >= WALL_X_MIN_MM) & (x <= WALL_X_MAX_MM)
+    in_window = in_x & (np.abs(y) >= WALL_Y_MIN_MM) & (np.abs(y) <= WALL_Y_MAX_MM)
+    # A point almost straight ahead/behind can't be a side wall: it's a wall crossing the path
+    # (e.g. the edge of the grid behind the robot). Ignore everything at that distance along the corridor,
+    # otherwise that wall's points just beside the center line look like side walls a few cm away.
+    crossing_x = x[in_x & (np.abs(y) < WALL_Y_MIN_MM)]
+    if len(crossing_x):
+        near_crossing = np.abs(x[:, None] - crossing_x[None, :]).min(axis=1) <= CROSSING_BAND_MM
+        in_window &= ~near_crossing
+    left = _nearest_face(np.sort(-y[in_window & (y < 0)]))
+    right = _nearest_face(np.sort(y[in_window & (y > 0)]))
+    return heading, left, right, _opening_center(x, y, left, right)
+
+
+def wall_geometry(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE):
+    """Return (heading_deg, left_mm, right_mm); see scan_geometry."""
+    heading, left, right, _ = scan_geometry(scan, mount_offset, min_confidence)
+    return heading, left, right
+
+
+def side_wall_offset(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE):
+    """Return (left_mm, right_mm): sideways distance to the nearest wall face on each side."""
+    _, left, right = wall_geometry(scan, mount_offset, min_confidence)
+    return left, right
+
+
 def front_distance(
     scan,
     window_degrees=10,
@@ -178,14 +323,19 @@ class LiDAR_Scan:
                 self._latest = None  # Clear the latest scan on error
 
     def get_latest_scan(self, wait=0.2, max_age=0.5):
+        scan, _ = self._get_latest_scan_with_time(wait, max_age)
+        return scan
+
+    def _get_latest_scan_with_time(self, wait=0.2, max_age=0.5):
+        """Return (scan, timestamp) for the newest scan, or (None, None) if none is fresh enough."""
         deadline = time.monotonic() + wait
         while True:
             with self._lock:
-                scan, timestamp = self._latest, self_latest_time
+                scan, timestamp = self._latest, self._latest_time
             if scan is not None and (time.monotonic() - timestamp) <= max_age:
-                return scan
+                return scan, timestamp
             if time.monotonic() > deadline:
-                return None
+                return None, None
             time.sleep(0.01)
 
     
@@ -220,19 +370,34 @@ class LiDAR_Scan:
         return next(self.read_scans())
 
     def get_distance(self):
-        """Return a dictionary of distances: left, right, left_diagonal, right_diagonal, front."""
-        scan = self.get_latest_scan()
+        """Return a dictionary of distances: left, right, left_diagonal, right_diagonal, front, plus the scan timestamp."""
+        scan, timestamp = self._get_latest_scan_with_time()
         if scan is None:
             return None
+        # Steering and the obstacle watcher both call this several times per scan; compute once per scan
+        cached = getattr(self, "_distance_cache", None)
+        if cached is not None and cached[0] == timestamp:
+            return dict(cached[1])
+        result = self._compute_distances(scan, timestamp)
+        self._distance_cache = (timestamp, result)
+        return dict(result)
+
+    def _compute_distances(self, scan, timestamp):
         left, right = side_distance(scan, 10, self.mount_offset, self.min_confidence)
         left_diag, right_diag = diagonal_distance(scan, 10, self.mount_offset, self.min_confidence)
         front = front_distance(scan, 10, self.mount_offset, self.min_confidence)
+        heading, left_wall, right_wall, opening_center = scan_geometry(scan, self.mount_offset, self.min_confidence)
         return {
+            "heading": heading,  # Robot's angle to the shelf grid in degrees (+ = pointing right), or None
+            "opening_center": opening_center,  # Middle of a side opening along the corridor, mm (+ = ahead), or None
+            "left_wall": left_wall,  # Sideways distance to the left wall (used for steering)
+            "right_wall": right_wall,  # Sideways distance to the right wall (used for steering)
             "left": left,
             "right": right,
             "left_diagonal": left_diag,
             "right_diagonal": right_diag,
-            "front": front
+            "front": front,
+            "timestamp": timestamp,  # When this scan was received; equal timestamps mean the same scan
         }
 
     def __enter__(self):
