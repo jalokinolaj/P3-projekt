@@ -14,7 +14,8 @@ from config import *
 
 
 class RobotClient:
-    def __init__(self, robot_id, start_node):
+    def __init__(self, robot_id, start_node, start_direction="NORTH", home_direction="NORTH"):
+        """robot_id, start_node, start_direction and home_direction come from this robot's config.py."""
         self.robot_id = robot_id
         self.state = "IDLE"
         self.current_route = []
@@ -32,9 +33,11 @@ class RobotClient:
             self.motion,
             lidar_scan=self.lidar_scan,
             on_node_arrived=self.on_node_arrived,
-            on_error=self.on_error
+            on_error=self.on_error,
+            start_direction=start_direction,
+            home_direction=home_direction,
         )
-        self.navigation.home_node = start_node  # Routes ending at the start node stop on its intersection and turn to face north
+        self.navigation.home_node = start_node  # Routes ending at the start node stop on its intersection and turn to face home_direction
         self.voltage = get_voltage()
         # Bruger VERSION2 for at undgå deprecation warning
         '''self.client = mqtt.Client(
@@ -219,9 +222,17 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-    # Both come from this robot's own config.py: ROBOT_ID picks its calibration and MQTT topics,
-    # START_NODE is where it starts and returns home (robot 1: "S1"; defaults to "S0" if not set)
-    robot = RobotClient(ROBOT_ID, start_node=globals().get("START_NODE", "S0"))
+    # Everything robot-specific comes from this robot's own config.py (see "Adding a new robot" in README.md):
+    #   ROBOT_ID        picks its calibration (data/calibration_data.py) and MQTT topics
+    #   START_NODE      where it starts and returns home              (default "S0"; robot 1: "S1")
+    #   START_DIRECTION which way it faces when placed on START_NODE  (default "NORTH")
+    #   HOME_DIRECTION  which way it turns after returning home       (default "NORTH")
+    robot = RobotClient(
+        ROBOT_ID,
+        start_node=globals().get("START_NODE", "S0"),
+        start_direction=globals().get("START_DIRECTION", "NORTH"),
+        home_direction=globals().get("HOME_DIRECTION", "NORTH"),
+    )
     signal.signal(signal.SIGTERM, robot.handle_sigterm)
     robot.run()
 
