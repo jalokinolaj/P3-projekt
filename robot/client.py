@@ -219,7 +219,7 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-    robot = RobotClient(ROBOT_ID, start_node="S0")  # ROBOT_ID from config.py: picks this robot's calibration and MQTT topics
+    robot = RobotClient("Robot_1", start_node="S0")  # ROBOT_ID from config.py: picks this robot's calibration and MQTT topics
     signal.signal(signal.SIGTERM, robot.handle_sigterm)
     robot.run()
 
