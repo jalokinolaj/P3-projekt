@@ -46,6 +46,8 @@ class RobotNavigation:
     OPENING_STOP_MARGIN_MM = 70  # Stop when the middle of the intersection is this close ahead. Measured: ~57 mm from decision to standstill, plus half a scan of travel (~14 mm) since the check runs once per scan
     HEADING_MAX_JUMP_DEG = 10  # The robot can't turn more than this between two scans; bigger jumps are measurement errors
     OPENING_ARM_EXTRA_MM = 50  # The opening must first be seen at least this much further ahead than the stop margin
+    HOME_DIRECTION = "NORTH"  # Direction the robot faces on the home node (same as when it's placed there at the start)
+    HOME_WALL_SAFETY_MM = 200  # Home node (S0) has no AprilTag: it stops like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
     def __init__(
         self,
         robot_id,
@@ -76,6 +78,7 @@ class RobotNavigation:
         self.obstacle_thread = None  # Thread for obstacle detection
         self.replacement_route = None  # Track a replacement route if the robot encounters an obstacle
         self.route_id = 0 # Unique ID for each route
+        self.home_node = None  # Start node, set by the client. A route ending here stops like at an intersection (no AprilTag) and then faces HOME_DIRECTION
     
     def start_obstacle_watcher(self):
         self.obstacle.clear()  # Clear the obstacle event before starting the watcher
@@ -195,7 +198,21 @@ class RobotNavigation:
                 duration_estimate = max(0, next_eta - prev_eta)
 
             is_final_goal = len(self.current_queue) == 0
-            if is_final_goal: # If next_node is the final goal node, drive forward until the goal tag is detected
+            if is_final_goal and next_node == self.home_node:
+                # Going home: there's no AprilTag on the home node, so stop on the intersection like any
+                # other node. The wall ahead (home is in a corner) is only a safety stop if that fails.
+                found = self.drive_forward_until_intersection_node(
+                    next_node=next_node,
+                    duration_estimate=duration_estimate,
+                    stop_at_front_mm=self.HOME_WALL_SAFETY_MM,
+                )
+                if not found:
+                    self.handle_navigation_error(next_node)
+                    return
+                self.current_node = next_node
+                prev_eta = next_eta
+                self.notify_node_arrived(next_node, is_goal=True)
+            elif is_final_goal: # If next_node is the final goal node, drive forward until the goal tag is detected
                 found = self.drive_forward_until_goaltag(duration_estimate=duration_estimate)
                 if not found:
                     self.handle_navigation_error(next_node)
@@ -215,9 +232,13 @@ class RobotNavigation:
             route, route_id = self.replacement_route
             self.replacement_route = None  # Clear the replacement route after taking it
             return self.navigate_route(route, route_id)  # Navigate the replacement route
-        
+
+        # Back home: face the same way as when the robot was placed there at the start
+        if self.home_node is not None and self.goal_node == self.home_node:
+            self.turn_to_direction(self.current_direction, self.HOME_DIRECTION)
+
         self.current_route = None
-        self.current_state = "IDLE"                 
+        self.current_state = "IDLE"
 
         
 
@@ -426,8 +447,12 @@ class RobotNavigation:
         print(f"Aligned: heading {heading}")
         return heading
 
-    def drive_forward_until_intersection_node(self, next_node, duration_estimate):
-        """Drive to the next node, then publish that arrival."""
+    def drive_forward_until_intersection_node(self, next_node, duration_estimate, stop_at_front_mm=None):
+        """Drive to the next node, then publish that arrival.
+
+        stop_at_front_mm: also stop when the wall straight ahead is this close. Used as a safety stop
+        for the home node, which is in a corner, in case its intersection isn't detected.
+        """
         max_wait = duration_estimate * self.HARD_TIMEOUT_FACTOR+ self.GRACEPERIODDELAY
         start_time = time.monotonic()
         delay_notified = False  # Track whether a delay has been notified
@@ -449,6 +474,12 @@ class RobotNavigation:
                     self.motion.move_forward(speed=self.DRIVE_SPEED)
                 else:
                     self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
+
+                    # Safety wall stop (home node): stop if the wall ahead is this close, even if the intersection wasn't detected
+                    if stop_at_front_mm is not None and dist.get("front") is not None and dist["front"] <= stop_at_front_mm:
+                        logging.warning("Robot %s: wall ahead at %s mm before %s was detected. Stopping.", self.robot_id, dist["front"], next_node)
+                        print(f"Safety stop: wall ahead at {dist['front']} mm, stopping at {next_node}")
+                        return True
 
                     if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
                         # LiDAR stop: the opening of the next intersection is seen ahead well before the
