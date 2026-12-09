@@ -390,7 +390,7 @@ class RobotNavigation:
         left_speed = self.DRIVE_SPEED + max(0.0, -diff)
         right_speed = self.DRIVE_SPEED + max(0.0, diff)
         self.motion.move_with_speeds(left_speed, right_speed)
-        print(f"H:{heading} L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
+        #print(f"H:{heading} L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
 
     def _fresh_heading(self, settle=0.15, timeout=1.0):
         """Robot's angle to the shelf grid from a scan taken entirely after the robot stopped moving.

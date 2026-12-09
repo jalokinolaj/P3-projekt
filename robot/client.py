@@ -57,8 +57,10 @@ class RobotClient:
                 
 
                 if current_tag is not None:
+                    if self.busy or self.state == "ERROR":
+                        self.last_sent_tag = current_tag      # seen while driving: never send it later
                     
-                    if current_tag != self.last_sent_tag:  # Only send if the tag is different from the last sent
+                    elif current_tag != self.last_sent_tag:  # Only send if the tag is different from the last sent
                         node = TAG_TO_NODE.get(str(current_tag))
                         print(f"Valid tag received: {current_tag} node: {node}")
 
