@@ -37,24 +37,54 @@ def pure_distance(path, adjacency_list):
     return distance
 
 
-def edge_key(from_node, to_node, time):
-    return ("edge", from_node, to_node, time)
+NODE_BUFFER = 2.0  # Seconds before and after a robot's planned time on a node during which no other robot may be planned there.
+                   # The robots don't keep exactly to the plan: a turn plus straightening takes 0.5-2 s that the plan doesn't count.
+
+
+def edge_key(from_node, to_node, start_time, end_time):
+    """Reservation of an edge from start_time to end_time (times can be decimals, e.g. 2.9 s)."""
+    return ("edge", from_node, to_node, start_time, end_time)
 
 
 def permanent_node_key(node):
     return ("permanent_node", node)
 
 
-def node_is_occupied(timetable, node, time):
-    """Return whether a node is occupied at a particular time."""
-    return (
-        (node, time) in timetable
-        or permanent_node_key(node) in timetable
-    )
+def index_timetable(timetable):
+    """Group the timetable's reservations per node and per edge, so A* doesn't scan the whole timetable at every step."""
+    node_times = {}   # node -> planned times
+    edge_spans = {}   # (from_node, to_node) -> [(start_time, end_time), ...]
+    permanent = set()
+    for key in timetable:
+        if key[0] == "permanent_node":
+            permanent.add(key[1])
+        elif key[0] == "edge":
+            edge_spans.setdefault((key[1], key[2]), []).append((key[3], key[4]))
+        else:
+            node_times.setdefault(key[0], []).append(key[1])
+    return node_times, edge_spans, permanent
+
+
+def node_is_occupied(timetable, node, time, index=None):
+    """Return whether a node is taken at `time`: permanently, or by a robot planned there less than NODE_BUFFER seconds before or after."""
+    node_times, _, permanent = index if index is not None else index_timetable(timetable)
+    if node in permanent:
+        return True
+    return any(abs(planned - time) < NODE_BUFFER for planned in node_times.get(node, ()))
+
+
+def edge_is_occupied(timetable, from_node, to_node, start_time, end_time, index=None):
+    """Return whether a robot is planned on this edge, in either direction, at any moment between start_time and end_time."""
+    _, edge_spans, _ = index if index is not None else index_timetable(timetable)
+    for span in edge_spans.get((from_node, to_node), []) + edge_spans.get((to_node, from_node), []):
+        if span[0] < end_time and start_time < span[1]:
+            return True
+    return False
 
 
 def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_cost, turn_cost, timetable, start_time, time_cost, start_direction=None):
-    if node_is_occupied(timetable, start_node, start_time):
+    index = index_timetable(timetable)  # The timetable doesn't change during one search
+    if node_is_occupied(timetable, start_node, start_time, index):
         return None
     if start_node != goal_node and permanent_node_key(goal_node) in timetable:
         return None
@@ -89,7 +119,7 @@ def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_
         next_time_wait = current_time + time_cost
         wait_state = (node_id, current_direction, next_time_wait)
 
-        if not node_is_occupied(timetable, node_id, next_time_wait):
+        if not node_is_occupied(timetable, node_id, next_time_wait, index):
             tentative_gScore = gScore[current_state] + time_cost  # Cost for waiting
             if tentative_gScore < gScore.get(wait_state, float('inf')):
                 came_from[wait_state] = current_state
@@ -111,18 +141,10 @@ def a_star_search(adjacency_list, node_coordinates, start_node, goal_node, step_
             next_time_move = current_time + edge_cost
             neighbor_state = (neighbor_node, neighbor_dir, next_time_move)#Check if the edge is blocked in the timetable for any time step between current_time and next_time_move
 
-            edge_is_blocked = any(
-                timetable_key in timetable
-                for movement_time in range(current_time, next_time_move)
-                for timetable_key in (
-                    edge_key(node_id, neighbor_node, movement_time),
-                    edge_key(neighbor_node, node_id, movement_time),
-                )
-            )
-            if edge_is_blocked:
+            if edge_is_occupied(timetable, node_id, neighbor_node, current_time, next_time_move, index):
                 continue  # Prevent same-direction and head-on edge collisions.
 
-            if node_is_occupied(timetable, neighbor_node, next_time_move):
+            if node_is_occupied(timetable, neighbor_node, next_time_move, index):
                 continue  # Skip this neighbor if it's not available at the next time step
             tentative_gScore = gScore[current_state] + edge_cost  # Same cost for moving to the neighbor
 

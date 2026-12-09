@@ -5,7 +5,7 @@ import sys
 sys.path.append(
     os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 )
-from pathfinding.pathfinding import a_star_search, edge_key, permanent_node_key
+from pathfinding.pathfinding import a_star_search, edge_key, permanent_node_key, NODE_BUFFER
 
 class FleetManager:
     def __init__(self, adjacency_list, node_coordinates, step_cost, turn_cost, time_cost):
@@ -69,7 +69,7 @@ class FleetManager:
     def _key_time(key):
         if key[0] ==  'permanent_node':
             return None
-        return key[3] if key[0] == 'edge' else key[1]  # Get the time from the key
+        return key[4] if key[0] == 'edge' else key[1]  # Get the time from the key (for an edge: when the robot leaves it)
 
     @staticmethod
     def is_delivery(node):
@@ -110,8 +110,7 @@ class FleetManager:
             if current_node == next_node:
                 continue  # Skip if the robot stays in the same node
 
-            for movement_time in range(current_time, next_time):
-                self.shared_timetable[edge_key(current_node, next_node, movement_time)] = robot_id
+            self.shared_timetable[edge_key(current_node, next_node, current_time, next_time)] = robot_id  # The whole drive, works with decimal times
 
         final_node, _, _ = path[-1]
         self.shared_timetable[permanent_node_key(final_node)] = robot_id
@@ -130,7 +129,7 @@ class FleetManager:
         # Remove reservations that are in the past
         for key in list(self.shared_timetable.keys()):
             t = self._key_time(key)
-            if t is not None and t < current_time:# if the time of the reservation is in the past, remove it from the timetable
+            if t is not None and t + NODE_BUFFER < current_time:# remove reservations once they and their buffer are in the past
                 del self.shared_timetable[key]
 
     def return_home(self, robot_id, current_time):

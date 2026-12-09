@@ -48,3 +48,23 @@ def test_two_robot_paths_reserve_separate_times():
     assert robot_2_path is not None
     assert robot_2_path[0][0] == "S1"
     assert robot_2_path[-1][0] == "D3"
+
+def test_node_buffer_keeps_robots_apart():
+    """No two robots are planned on the same node less than NODE_BUFFER seconds apart (decimal edge costs included)."""
+    from pathfinding.pathfinding import NODE_BUFFER
+    from fleetmanager.fleetmanager import FleetManager
+
+    adjacency_list, node_coordinates = load_graph_data(DATA_PATH)
+    fleet = FleetManager(adjacency_list, node_coordinates, step_cost=1, turn_cost=2, time_cost=1)
+    fleet.register_robot("robot_1", "S1")
+    fleet.register_robot("robot_2", "S0")
+
+    # The routes where the two robots collided at I5
+    path_1 = fleet.request_route("robot_1", "S1", "D0", 0)
+    path_2 = fleet.request_route("robot_2", "S0", "D1", 0)
+    assert path_1 is not None and path_2 is not None
+
+    for node_1, _, time_1 in path_1:
+        for node_2, _, time_2 in path_2:
+            if node_1 == node_2:
+                assert abs(time_1 - time_2) >= NODE_BUFFER, (node_1, time_1, time_2)
