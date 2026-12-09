@@ -111,6 +111,22 @@ def diagonal_distance(
         return tuple(distances_by_diagonal) #Return a tuple containing the median distances for the left and right diagonals, or None if no valid readings were found.
 
 
+# ---------------------------------------------------------------------------
+# Wall geometry for steering (used by LiDAR_Scan.get_distance)
+#
+# The warehouse is a right-angled grid of shelves. Between intersections the corridor
+# "walls" are often only short shelf ends (~15 cm) with ~50 cm gaps, so a single beam at
+# a fixed angle mostly looks into the gaps. Instead, every scan is turned into points in
+# robot coordinates and three things are measured from all of them:
+#   1. heading:        the robot's angle to the shelf grid (grid_heading)
+#   2. left/right wall: sideways distance to the nearest wall face on each side, measured
+#                      after rotating the points by the heading, so a crooked robot still
+#                      gets the true distance (scan_geometry / _nearest_face)
+#   3. opening_center: where the middle of a side opening (intersection) is along the
+#                      corridor, used to stop in the middle of it (_opening_center)
+# Coordinates: x = forward, y = sideways (negative = left, positive = right), in mm.
+# ---------------------------------------------------------------------------
+
 WALL_X_MIN_MM = -300  # Look at wall points from 30 cm behind...
 WALL_X_MAX_MM = 400   # ...to 40 cm ahead of the robot (shelf ends repeat every ~65 cm, so one is always in view)
 WALL_Y_MIN_MM = 50    # Ignore points closer than this sideways (the robot itself / noise)
@@ -141,19 +157,28 @@ def scan_to_xy(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE, m
             continue
         angles.append(angle)
         dists.append(distance)
+    # The sensor is mounted rotated (MOUNT_OFFSET), so subtract it to get 0 deg = robot's front
     a = np.radians((np.array(angles, dtype=float) - mount_offset) % 360)
     d = np.array(dists, dtype=float)
     return d * np.cos(a), d * np.sin(a)
 
 
 def _rotate(x, y, heading_deg):
+    """Rotate points by heading_deg. Rotating by the robot's measured heading turns robot
+    coordinates into grid coordinates (x along the corridor, y across it)."""
     t = math.radians(heading_deg)
     c, s = math.cos(t), math.sin(t)
     return c * x - s * y, s * x + c * y
 
 
 def _grid_score(x, y, heading_deg):
-    """How sharply the points line up in x and y after rotating by heading_deg (higher = better aligned)."""
+    """How sharply the points line up in x and y after rotating by heading_deg (higher = better aligned).
+
+    Count the points in 20 mm strips along x and along y. When the rotation matches the grid,
+    each wall falls into one or two strips (a few tall bars); at a wrong angle the same points
+    spread over many strips. Summing the squared counts rewards tall bars, so it peaks at the
+    right angle.
+    """
     xr, yr = _rotate(x, y, heading_deg)
     offset = HEADING_MAX_RANGE_MM + HEADING_BIN_MM  # keep bin indices positive
     hx = np.bincount(((xr + offset) // HEADING_BIN_MM).astype(int))
@@ -170,9 +195,13 @@ def grid_heading(x, y):
     """
     if len(x) < HEADING_MIN_POINTS:
         return None
+    # A grid looks the same every 90 degrees, so only -45..45 needs searching.
+    # Coarse search in 2-degree steps, then refine in 0.25-degree steps around the best one
+    # (about 60 scores instead of 360; ~16 ms per scan on the Jetson).
     coarse = max(range(-44, 46, 2), key=lambda h: _grid_score(x, y, h))
     fine_steps = [coarse + 0.25 * k for k in range(-8, 9)]
     best = max(fine_steps, key=lambda h: _grid_score(x, y, h))
+    # The fine search can step just past +-45; wrap back into (-45, 45]
     if best > 45:
         best -= 90
     elif best <= -45:
@@ -181,7 +210,13 @@ def grid_heading(x, y):
 
 
 def _nearest_face(values):
-    """Sideways distance of the nearest group of points that looks like a wall face (sorted input)."""
+    """Sideways distance of the nearest group of points that looks like a wall face (sorted input).
+
+    Walk outward from the robot and return the first place where WALL_MIN_POINTS points lie
+    within WALL_CLUSTER_MM of each other (a wall face), as the median of that group.
+    Single stray points closer to the robot are skipped, and points further back (e.g. the
+    sides of shelves running away from the corridor) don't pull the value outward.
+    """
     n = len(values)
     for i in range(n - WALL_MIN_POINTS + 1):
         if values[i + WALL_MIN_POINTS - 1] - values[i] <= WALL_CLUSTER_MM:
@@ -198,11 +233,13 @@ def _opening_center(x, y, left, right):
     points, and averages both sides if both have an opening.
     """
     centers = []
-    for sign, wall in ((-1, left), (1, right)):
+    for sign, wall in ((-1, left), (1, right)):  # sign -1 = left side (negative y), +1 = right side
         ref = wall if wall is not None else OPENING_DEFAULT_WALL_MM
-        s = sign * y
+        s = sign * y  # sideways distance on this side, positive
+        # Points of the shelves on this side: from just inside the wall line to 20 cm beyond it
         band = (s >= ref - 30) & (s <= ref + OPENING_BAND_MM) & (np.abs(x) <= OPENING_X_RANGE_MM)
         xb = x[band]
+        # Nearest shelf points behind and ahead of the robot; the gap between them is the opening
         behind = np.sort(xb[xb < 0])
         ahead = np.sort(xb[xb >= 0])
         if len(behind) < OPENING_EDGE_POINTS or len(ahead) < OPENING_EDGE_POINTS:
@@ -224,10 +261,13 @@ def scan_geometry(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE
     Short walls (shelf ends) with gaps between them give the same value whatever angle they are seen at.
     opening_center_mm: where the middle of a side opening (intersection) is along the corridor, or None.
     """
+    # 1. Points in robot coordinates, and the robot's angle to the shelf grid
     x, y = scan_to_xy(scan, mount_offset, min_confidence, HEADING_MAX_RANGE_MM)
     heading = grid_heading(x, y)
+    # 2. Rotate into grid coordinates, so walls are straight lines along x whatever the robot's angle
     if heading is not None:
         x, y = _rotate(x, y, heading)
+    # 3. Only points beside the robot (30 cm behind to 40 cm ahead) are candidates for side walls
     in_x = (x >= WALL_X_MIN_MM) & (x <= WALL_X_MAX_MM)
     in_window = in_x & (np.abs(y) >= WALL_Y_MIN_MM) & (np.abs(y) <= WALL_Y_MAX_MM)
     # A point almost straight ahead/behind can't be a side wall: it's a wall crossing the path
@@ -237,6 +277,7 @@ def scan_geometry(scan, mount_offset=MOUNT_OFFSET, min_confidence=MIN_CONFIDENCE
     if len(crossing_x):
         near_crossing = np.abs(x[:, None] - crossing_x[None, :]).min(axis=1) <= CROSSING_BAND_MM
         in_window &= ~near_crossing
+    # 4. Nearest wall face on each side (left points have negative y, so flip the sign)
     left = _nearest_face(np.sort(-y[in_window & (y < 0)]))
     right = _nearest_face(np.sort(y[in_window & (y > 0)]))
     return heading, left, right, _opening_center(x, y, left, right)

@@ -24,7 +24,6 @@ class RobotMotion:
         self.turn_right_duration = self.cal.get("turn_right_duration", 0.25)
         self.standard_voltage = self.cal.get("standard_voltage", 12.0)
 
-       
 
     def voltage_compensation_multiplier(self):
         current_voltage = get_voltage()
@@ -56,9 +55,12 @@ class RobotMotion:
         self.stop()
 
     def stop(self):
-        self._last_speeds = (0.0, 0.0)
+        """Stop both motors at once (used for obstacles and at the end of smooth_stop)."""
+        self._last_speeds = (0.0, 0.0)  # Nothing left to ramp down from
         self.robot.stop()
 
+    # All driving commands go through _set_motors so the last speeds are known for smooth_stop.
+    # (The timed turns and nudges call robot.set_motors directly and stop themselves.)
     def move_forward(self, speed=0.2):
         self._set_motors(speed, speed)
 
