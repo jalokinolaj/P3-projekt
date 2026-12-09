@@ -192,7 +192,8 @@ class FleetServer:
     def publish_route(self, robot_id, path):
         route_id = self.fleet_manager.route_ids.get(robot_id)
         topic = f"fleet/robots/{robot_id}/route"
-        route_json = json.dumps({"path": path, "route_id": route_id})
+        published_path = self.fleet_manager.compress_route(path)
+        route_json = json.dumps({"path": published_path, "route_id": route_id})
         self.client.publish(topic, route_json)
         self.robot_states[robot_id] = "MOVING"
         print(f"Published route to robot {robot_id} on topic {topic}: {route_json}")

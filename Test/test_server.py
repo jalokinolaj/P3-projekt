@@ -19,6 +19,26 @@ def test_start_send_first_route(server):
     assert routes(server, "robot1")[0] == [["S0", None, 0], ["D", "SOUTH", 1]]
     assert server.robot_states["robot1"] == "MOVING"
 
+def test_publish_route_compresses_straight_through_delivery_nodes(server):
+    path = [
+        ("S0", None, 0),
+        ("D1", "EAST", 1),
+        ("A", "EAST", 2),
+        ("D2", "SOUTH", 3),
+        ("B", "EAST", 4),
+    ]
+    server.fleet_manager.active_paths["robot1"] = path
+
+    server.publish_route("robot1", path)
+
+    assert routes(server, "robot1") == [[
+        ["S0", None, 0],
+        ["A", "EAST", 2],
+        ["D2", "SOUTH", 3],
+        ["B", "EAST", 4],
+    ]]
+    assert server.fleet_manager.active_paths["robot1"] == path
+
 def test_idle_send_next_goal(server):
     boot(server, "robot1", "S0")
     for g in ["D", "START_NODE_TRIGGER", "B", "START_NODE_TRIGGER"]:
