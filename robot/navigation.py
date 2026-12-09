@@ -46,7 +46,8 @@ class RobotNavigation:
     OPENING_STOP_MARGIN_MM = 70  # Stop when the middle of the intersection is this close ahead. Measured: ~57 mm from decision to standstill, plus half a scan of travel (~14 mm) since the check runs once per scan
     HEADING_MAX_JUMP_DEG = 10  # The robot can't turn more than this between two scans; bigger jumps are measurement errors
     OPENING_ARM_EXTRA_MM = 50  # The opening must first be seen at least this much further ahead than the stop margin
-    HOME_WALL_SAFETY_MM = 200  # Home nodes (S0, S1) have no AprilTag: they stop like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
+    HOME_DIRECTION = "NORTH"  # Direction the robot faces on the home node (same as when it's placed there at the start)
+    HOME_WALL_SAFETY_MM = 200  # Home node (S0) has no AprilTag: it stops like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
     def __init__(
         self,
         robot_id,
@@ -55,12 +56,7 @@ class RobotNavigation:
         lidar_scan: Optional[LiDAR_Scan] = None,
         on_node_arrived=None,
         on_error=None,
-        start_direction="NORTH",
-        home_direction="NORTH",
     ):
-        """start_direction: which way the robot faces when it's placed on its start node.
-        home_direction: which way it turns after a route back to its home node.
-        Both come from the robot's config.py (START_DIRECTION / HOME_DIRECTION) via the client."""
         self.robot_id = robot_id
         self.vision = vision_system
         self.motion = robot_motion
@@ -72,8 +68,7 @@ class RobotNavigation:
         self.current_queue = []
         self.pending_routes = []
         self.current_state = "IDLE"  # Track the robot's current state: "IDLE", "MOVING", or "QUEUED"
-        self.current_direction = start_direction.upper()  # Track the robot's current direction: "NORTH", "EAST", "SOUTH", or "WEST"
-        self.home_direction = home_direction.upper()  # Direction to face after returning to the home node
+        self.current_direction = "NORTH"  # Track the robot's current direction: "NORTH", "EAST", "SOUTH", or "WEST"
         self.current_node = None
         self.goal_node = None  # Track the goal node for the current route
         self._prev_error = 0.0
@@ -83,7 +78,7 @@ class RobotNavigation:
         self.obstacle_thread = None  # Thread for obstacle detection
         self.replacement_route = None  # Track a replacement route if the robot encounters an obstacle
         self.route_id = 0 # Unique ID for each route
-        self.home_node = None  # Start node, set by the client. A route ending here stops like at an intersection (no AprilTag) and then faces home_direction
+        self.home_node = None  # Start node, set by the client. A route ending here stops like at an intersection (no AprilTag) and then faces HOME_DIRECTION
     
     def start_obstacle_watcher(self):
         self.obstacle.clear()  # Clear the obstacle event before starting the watcher
@@ -240,7 +235,7 @@ class RobotNavigation:
 
         # Back home: face the same way as when the robot was placed there at the start
         if self.home_node is not None and self.goal_node == self.home_node:
-            self.turn_to_direction(self.current_direction, self.home_direction)
+            self.turn_to_direction(self.current_direction, self.HOME_DIRECTION)
 
         self.current_route = None
         self.current_state = "IDLE"
@@ -395,7 +390,7 @@ class RobotNavigation:
         left_speed = self.DRIVE_SPEED + max(0.0, -diff)
         right_speed = self.DRIVE_SPEED + max(0.0, diff)
         self.motion.move_with_speeds(left_speed, right_speed)
-        #print(f"H:{heading} L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
+        print(f"H:{heading} L:{left_distance} R:{right_distance} -> left:{left_speed:.3f}, right:{right_speed:.3f}")
 
     def _fresh_heading(self, settle=0.15, timeout=1.0):
         """Robot's angle to the shelf grid from a scan taken entirely after the robot stopped moving.
@@ -425,7 +420,6 @@ class RobotNavigation:
             return None
         heading = None
         boost = 1.0  # Grows if a nudge was too short to move the robot at all
-        last_step = None  # How many degrees the last nudge actually turned the robot (differs per robot: ~13 vs ~22)
         # One more measurement than nudges, so the loop always ends on a measurement, never on an unchecked nudge
         for attempt in range(self.ALIGN_MAX_NUDGES + 1):
             previous = heading
@@ -433,16 +427,10 @@ class RobotNavigation:
             if heading is None:
                 logging.warning("Robot %s could not measure its angle to align after turning.", self.robot_id)
                 return None
-            if previous is not None:
-                last_step = abs(previous - heading)
             if abs(heading) <= self.ALIGN_TOLERANCE_DEG or attempt == self.ALIGN_MAX_NUDGES:
                 break
-            # A nudge can't turn less than the last one did. If the angle left is under half of that,
-            # another nudge would overshoot further than we are now, so stop and let the steering fix the rest.
-            if last_step is not None and last_step >= 0.5 and abs(heading) < last_step / 2:
-                break
             # The last nudge didn't change the angle (too short to overcome friction): make the next one longer
-            if last_step is not None and last_step < 0.5:
+            if previous is not None and abs(previous - heading) < 0.5:
                 boost *= 1.5
             # Nudge length from the turn calibration: a 90-degree turn takes turn_*_duration seconds,
             # so N degrees take N * duration / 90, limited to ALIGN_MIN/MAX_NUDGE_S.

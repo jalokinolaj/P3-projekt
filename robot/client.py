@@ -222,6 +222,7 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
+<<<<<<< HEAD
     # Everything robot-specific comes from this robot's own config.py (see "Adding a new robot" in README.md):
     #   ROBOT_ID        picks its calibration (data/calibration_data.py) and MQTT topics
     #   START_NODE      where it starts and returns home              (default "S0"; robot 1: "S1")
@@ -233,6 +234,9 @@ if __name__ == "__main__":
         start_direction=globals().get("START_DIRECTION", "NORTH"),
         home_direction=globals().get("HOME_DIRECTION", "NORTH"),
     )
+=======
+    robot = RobotClient("Robot_1", start_node="S0")  # ROBOT_ID from config.py: picks this robot's calibration and MQTT topics
+>>>>>>> a06cb8da37ddb2b86901f139c5dc7b666ca77ef4
     signal.signal(signal.SIGTERM, robot.handle_sigterm)
     robot.run()
 
