@@ -14,7 +14,8 @@ from config import *
 
 
 class RobotClient:
-    def __init__(self, robot_id, start_node):
+    def __init__(self, robot_id, start_node, start_direction="NORTH", home_direction="NORTH"):
+        """robot_id, start_node, start_direction and home_direction come from this robot's config.py."""
         self.robot_id = robot_id
         self.state = "IDLE"
         self.current_route = []
@@ -26,15 +27,21 @@ class RobotClient:
         self.vision = VisionSystem()
         self.lidar_scan = LiDAR_Scan()
         self.busy = False  # Flag to indicate if the robot is currently busy navigating a route
+        self.permission = threading.Event()  # Set when the server says the robot may drive into self.requested_node
+        self.requested_node = None
+        self.wait_cancelled = False  # Set when a new route arrives while the robot waits for permission
         self.navigation = RobotNavigation(
             robot_id,
             self.vision,
             self.motion,
             lidar_scan=self.lidar_scan,
             on_node_arrived=self.on_node_arrived,
-            on_error=self.on_error
+            on_error=self.on_error,
+            start_direction=start_direction,
+            home_direction=home_direction,
+            request_node=self.request_node,
         )
-        self.navigation.home_node = start_node  # Routes ending at the start node stop on its intersection and turn to face north
+        self.navigation.home_node = start_node  # Routes ending at the start node stop on its intersection and turn to face home_direction
         self.voltage = get_voltage()
         # Bruger VERSION2 for at undgå deprecation warning
         '''self.client = mqtt.Client(
@@ -87,6 +94,7 @@ class RobotClient:
             print(f"Robot {self.robot_id} connected successfully to MQTT broker!")
             client.subscribe(f"fleet/robots/{self.robot_id}/route")
             client.subscribe(f"fleet/robots/{self.robot_id}/command")
+            client.subscribe(f"fleet/robots/{self.robot_id}/grant")
         else:
             print(f"Failed to connect, return code {reason_code}")
 
@@ -96,6 +104,11 @@ class RobotClient:
             payload = json.loads(msg.payload.decode())
         except json.JSONDecodeError:
             logging.error("Robot %s received invalid JSON on topic %s: %s", self.robot_id, topic, msg.payload)
+            return
+        if "grant" in topic:
+            if payload.get("node") == self.requested_node:
+                logging.info("Robot %s may drive into %s.", self.robot_id, self.requested_node)
+                self.permission.set()
             return
         if "route" in topic:
             path = payload.get("path")
@@ -107,6 +120,8 @@ class RobotClient:
                     error_state = True
                 elif self.busy:
                     self.navigation.on_new_route(path, route_id)  # Pass the new route to the navigation system
+                    self.wait_cancelled = True  # If it's waiting for permission, stop waiting and take the new route
+                    self.permission.set()
                     return
                 else:
                     self.busy = True
@@ -188,6 +203,23 @@ class RobotClient:
         self.client.publish(f"fleet/robots/{self.robot_id}/status", json.dumps(payload))
         logging.info("->Send status: state=%s, node=%s, battery_voltage=%s", state, node, round(self.voltage, 2))
 
+    def request_node(self, node, timeout):
+        """Ask the server whether this robot may drive into `node` and wait for its yes.
+        False if none came within `timeout` s, or if a new route arrived while waiting."""
+        self.permission.clear()
+        self.wait_cancelled = False
+        self.requested_node = node
+        self.client.publish(f"fleet/robots/{self.robot_id}/request_node", json.dumps({"robot_id": self.robot_id, "node": node}))
+        deadline = time.monotonic() + timeout
+        while not self.permission.wait(timeout=min(5.0, max(0.0, deadline - time.monotonic()))):
+            if time.monotonic() >= deadline or self.stop_event.is_set():
+                return False
+            logging.info("Robot %s is waiting for permission to drive into %s.", self.robot_id, node)
+        if self.wait_cancelled:
+            self.wait_cancelled = False
+            return False
+        return True
+
     def send_destination(self, node):
         payload = {
             "robot_id": self.robot_id,
@@ -219,7 +251,17 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
     )
-    robot = RobotClient("Robot_1", start_node="S0")  # ROBOT_ID from config.py: picks this robot's calibration and MQTT topics
+    # Everything robot-specific comes from this robot's own config.py (see "Adding a new robot" in README.md):
+    #   ROBOT_ID        picks its calibration (data/calibration_data.py) and MQTT topics
+    #   START_NODE      where it starts and returns home              (default "S0"; robot 1: "S1")
+    #   START_DIRECTION which way it faces when placed on START_NODE  (default "NORTH")
+    #   HOME_DIRECTION  which way it turns after returning home       (default "NORTH")
+    robot = RobotClient(
+        ROBOT_ID,
+        start_node=globals().get("START_NODE", "S0"),
+        start_direction=globals().get("START_DIRECTION", "NORTH"),
+        home_direction=globals().get("HOME_DIRECTION", "NORTH"),
+    )
     signal.signal(signal.SIGTERM, robot.handle_sigterm)
     robot.run()
 
