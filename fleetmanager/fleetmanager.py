@@ -172,9 +172,7 @@ class FleetManager:
         return path
 
     def replan_around(self, robot_id, start_node, goal_node, start_time, avoid_robot, avoid_node, start_direction=None):
-        """New route for robot_id that never drives through avoid_node (where avoid_robot stands).
-        avoid_robot's timed reservations are left out: they're out of date, since it's stuck waiting for robot_id.
-        Keeps the old route and returns None if there's no way around."""
+        """Replan a path for `robot_id` from `start_node` to `goal_node`, avoiding `avoid_robot` at `avoid_node`. This is used to resolve deadlocks."""
         timetable = {k: v for k, v in self.shared_timetable.items() if v not in (robot_id, avoid_robot)}
         timetable[permanent_node_key(avoid_node)] = avoid_robot
         for key, owner in self.shared_timetable.items():
