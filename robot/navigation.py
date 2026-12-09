@@ -420,6 +420,7 @@ class RobotNavigation:
             return None
         heading = None
         boost = 1.0  # Grows if a nudge was too short to move the robot at all
+        last_step = None  # How many degrees the last nudge actually turned the robot (differs per robot: ~13 vs ~22)
         # One more measurement than nudges, so the loop always ends on a measurement, never on an unchecked nudge
         for attempt in range(self.ALIGN_MAX_NUDGES + 1):
             previous = heading
@@ -427,10 +428,16 @@ class RobotNavigation:
             if heading is None:
                 logging.warning("Robot %s could not measure its angle to align after turning.", self.robot_id)
                 return None
+            if previous is not None:
+                last_step = abs(previous - heading)
             if abs(heading) <= self.ALIGN_TOLERANCE_DEG or attempt == self.ALIGN_MAX_NUDGES:
                 break
+            # A nudge can't turn less than the last one did. If the angle left is under half of that,
+            # another nudge would overshoot further than we are now, so stop and let the steering fix the rest.
+            if last_step is not None and last_step >= 0.5 and abs(heading) < last_step / 2:
+                break
             # The last nudge didn't change the angle (too short to overcome friction): make the next one longer
-            if previous is not None and abs(previous - heading) < 0.5:
+            if last_step is not None and last_step < 0.5:
                 boost *= 1.5
             # Nudge length from the turn calibration: a 90-degree turn takes turn_*_duration seconds,
             # so N degrees take N * duration / 90, limited to ALIGN_MIN/MAX_NUDGE_S.
