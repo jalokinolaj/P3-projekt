@@ -171,6 +171,28 @@ class FleetManager:
         self.active_paths[robot_id] = [s for s in old_path if s[2] < switch_time] + path  # Combine the old path up to switch_time with the new path        
         return path
 
+    def replan_around(self, robot_id, start_node, goal_node, start_time, avoid_robot, avoid_node, start_direction=None):
+        """New route for robot_id that never drives through avoid_node (where avoid_robot stands).
+        avoid_robot's timed reservations are left out: they're out of date, since it's stuck waiting for robot_id.
+        Keeps the old route and returns None if there's no way around."""
+        timetable = {k: v for k, v in self.shared_timetable.items() if v not in (robot_id, avoid_robot)}
+        timetable[permanent_node_key(avoid_node)] = avoid_robot
+        for key, owner in self.shared_timetable.items():
+            if owner == avoid_robot and key[0] == "permanent_node":
+                timetable[key] = owner  # Its goal stays taken
+        path = a_star_search(
+            self.adjacency_list, self.node_coordinates, start_node, goal_node,
+            step_cost=self.step_cost, turn_cost=self.turn_cost, timetable=timetable,
+            start_time=start_time, start_direction=start_direction, time_cost=self.time_cost,
+        )
+        if path is None:
+            return None
+        self.remove_reservations(robot_id)
+        self.active_paths[robot_id] = path
+        self.update_timetable(robot_id, path)
+        self.route_ids[robot_id] = self.route_ids.get(robot_id, 0) + 1
+        return path
+
     def block_nodes(self, robot_id, nodes):
         # Block the specified nodes for the robot in the shared timetable
         self.remove_reservations(robot_id)  # Remove any existing reservations for this robot

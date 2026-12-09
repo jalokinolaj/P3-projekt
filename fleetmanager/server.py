@@ -11,6 +11,7 @@ project_root = os.path.abspath(os.path.join(current_dir, ".."))
 sys.path.append(project_root)
 from pathfinding.graph import load_graph_data
 from fleetmanager.fleetmanager import FleetManager
+from pathfinding.pathfinding import permanent_node_key
 
 
 MQTT_BROKER = "localhost"#Change this to server IP address if running on a different machine
@@ -41,6 +42,12 @@ class FleetServer:
         self.robot_started = {}
         self.pending_switch = {}
 
+        # Intersection lock: a robot asks before driving into its next node and only drives once the server says yes.
+        # This uses where the robots really are, so it also works when a robot is early or late compared to its plan.
+        self.node_holder = {}      # node -> robot that stands on it or may drive into it
+        self.node_requests = []    # [(robot_id, node)] waiting for a yes, oldest first
+        self.granted_ahead = {}    # robot -> nodes it may drive into but hasn't reached yet
+
 
 
 
@@ -62,6 +69,7 @@ class FleetServer:
         client.subscribe("fleet/robots/+/apriltag")
         client.subscribe("fleet/robots/+/error")
         client.subscribe("fleet/robots/+/command")
+        client.subscribe("fleet/robots/+/request_node")
 
     def on_message(self, client, userdata, msg):
         topic = msg.topic
@@ -91,6 +99,7 @@ class FleetServer:
                     if robot_id not in self.fleet_manager.robot_home:
                         self.fleet_manager.register_robot(robot_id, node)
                     self.robot_nodes[robot_id] = node# Update the robot's current node in the server's state
+                    self.robot_reached_node(robot_id, node)
                     switch_node = self.pending_switch.get(robot_id)
                     if switch_node is not None and node == switch_node:
                         route_id = payload.get("route_id")
@@ -129,6 +138,9 @@ class FleetServer:
                     self.robot_queues[robot_id].append(goal_node)
                     print(f"Robot {robot_id} queue: {goal_node}")
 
+            elif "request_node" in topic:
+                self.request_node(robot_id, payload.get("node"))
+
             elif "error" in topic:
                 if self.robot_states.get(robot_id) == "ERROR":
                     print(f"Robot {robot_id} is in ERROR state. Ignoring error message.")
@@ -143,6 +155,99 @@ class FleetServer:
                     self.reset_robot(robot_id, payload.get("node"))
                 elif payload.get("command") == "return_home":
                     self.return_home(robot_id)
+
+    def request_node(self, robot_id, node):
+        """A robot asks to drive into `node`. It gets a yes on fleet/robots/<id>/grant as soon as nobody else is there."""
+        if node is None:
+            return
+        self.node_requests = [r for r in self.node_requests if r[0] != robot_id]  # A robot waits for one node at a time
+        self.node_requests.append((robot_id, node))
+        self.grant_waiting_requests()
+
+    def nodes_to_lock(self, robot_id, node):
+        """The requested node plus the delivery nodes the robot drives straight through on the way there (they're left out of
+        the route the robot gets, so it never asks for them itself)."""
+        path = [n for n, _, _ in self.fleet_manager.active_paths.get(robot_id) or []]
+        current = self.robot_nodes.get(robot_id)
+        if current in path and node in path[path.index(current):]:
+            start = path.index(current)
+            end = path.index(node, start)
+            between = [n for n in path[start + 1:end] if n not in (current, node)]
+            return between + [node]
+        return [node]
+
+    def grant_waiting_requests(self):
+        for robot_id, node in list(self.node_requests):
+            nodes = self.nodes_to_lock(robot_id, node)
+            busy = [n for n in nodes if self.node_holder.get(n) not in (None, robot_id)]
+            if busy:
+                print(f"Robot {robot_id} waits to enter {node}: {busy[0]} is taken by robot {self.node_holder[busy[0]]}.")
+                continue
+            for n in nodes:
+                self.node_holder[n] = robot_id
+            self.granted_ahead[robot_id] = nodes
+            self.node_requests.remove((robot_id, node))
+            self.client.publish(f"fleet/robots/{robot_id}/grant", json.dumps({"robot_id": robot_id, "node": node}))
+            print(f"Robot {robot_id} may enter {node}.")
+        self.resolve_waiting_for_each_other()
+
+    def resolve_waiting_for_each_other(self):
+        """Two robots each waiting for the node the other stands on (e.g. head-on in one aisle) would wait forever.
+        One of them gets a new route that goes around the other one."""
+        waiting = dict(self.node_requests)
+        for robot_a, node_a in list(self.node_requests):
+            robot_b = self.node_holder.get(node_a)
+            if robot_b in (None, robot_a) or robot_b not in waiting:
+                continue
+            if self.node_holder.get(waiting[robot_b]) != robot_a:
+                continue
+            for mover, blocker in ((robot_a, robot_b), (robot_b, robot_a)):
+                if self.route_around(mover, blocker):
+                    return
+            print(f"Robots {robot_a} and {robot_b} wait for each other and neither has a way around.")
+            return
+
+    def route_around(self, robot_id, blocker):
+        path = self.fleet_manager.active_paths.get(robot_id)
+        start = self.robot_nodes.get(robot_id)
+        blocked_node = self.robot_nodes.get(blocker)
+        if not path or start is None or blocked_node is None:
+            return False
+        goal = path[-1][0]
+        heading = next((d for n, d, _ in reversed(path) if n == start and d is not None), None)  # Which way it faces now
+        new_path = self.fleet_manager.replan_around(robot_id, start, goal, self.current_time, blocker, blocked_node, start_direction=heading)
+        if new_path is None:
+            return False
+        print(f"Robots {robot_id} and {blocker} wait for each other. Robot {robot_id} goes around {blocked_node} to {goal}.")
+        self.node_requests = [r for r in self.node_requests if r[0] != robot_id]  # It'll ask again for the first node of its new route
+        self.publish_route(robot_id, new_path)
+        return True
+
+    def robot_reached_node(self, robot_id, node):
+        """A robot reported where it is: it holds that node, and the nodes it held behind it are free again.
+        Nodes it was allowed into but hasn't reached yet stay held."""
+        holder = self.node_holder.get(node)
+        if holder not in (None, robot_id):
+            print(f"Warning: robot {robot_id} reports being at {node}, which is held by robot {holder}.")
+        ahead = self.granted_ahead.get(robot_id, [])
+        if node in ahead:
+            ahead = ahead[ahead.index(node) + 1:]  # Reached: this node and the ones before it are behind the robot now
+            self.granted_ahead[robot_id] = ahead
+        released = False
+        for n, r in list(self.node_holder.items()):
+            if r == robot_id and n != node and n not in ahead:
+                del self.node_holder[n]
+                released = True
+        self.node_holder[node] = robot_id
+        if released:
+            self.grant_waiting_requests()
+
+    def release_robot_nodes(self, robot_id):
+        for n, r in list(self.node_holder.items()):
+            if r == robot_id:
+                del self.node_holder[n]
+        self.node_requests = [r for r in self.node_requests if r[0] != robot_id]
+        self.granted_ahead.pop(robot_id, None)
 
     def command_robot(self, robot_id, command, node=None):
         """Send a command to a robot via MQTT. The command can be "reset" or "return_home". If the command is "reset", a node must be provided to reset the robot's position."""
@@ -180,6 +285,14 @@ class FleetServer:
             else:
                 print(f"Failed to assign route for robot {robot_id} from {start_node} to {goal}. Re-queuing the goal.")
                 queue.appendleft(goal)  # Re-queue the goal
+                other = self.deadlocked_with(robot_id, start_node, goal)
+                if home is not None and start_node != home and other is not None:
+                    # Two robots each wait for the node the other stands on (e.g. D2 <-> D4): neither can ever move.
+                    # This robot makes way by driving home; its goal stays first in the queue for when it gets there.
+                    print(f"Deadlock: robot {robot_id} at {start_node} and the robot at {goal} wait for each other. "
+                          f"Robot {robot_id} makes way by returning to home node {home}.")
+                    if self.assign_route(robot_id, start_node, home):
+                        self.process_next_in_queue(other)  # Its goal is free now, so it doesn't have to wait for the next tick
                 return
         if home is not None and start_node != home:
             print(f"Robot {robot_id} has no more goals. Returning to home node {home}.")
@@ -188,6 +301,15 @@ class FleetServer:
             return
         self.robot_started[robot_id] = False
         print(f"Robot {robot_id} has completed all tasks and returned home. Marking as not started.")
+
+    def deadlocked_with(self, robot_id, start_node, goal):
+        """The robot this one is deadlocked with: an idle robot holding this robot's goal whose own next goal is the node
+        this robot stands on. None if there's no such robot."""
+        other = self.fleet_manager.shared_timetable.get(permanent_node_key(goal))
+        if other is None or other == robot_id or self.robot_states.get(other) != "IDLE":
+            return None
+        other_queue = self.robot_queues.get(other)
+        return other if other_queue and other_queue[0] == start_node else None
 
     def publish_route(self, robot_id, path):
         route_id = self.fleet_manager.route_ids.get(robot_id)
@@ -216,6 +338,7 @@ class FleetServer:
             self.robot_nodes[robot_id] = last_known_node
         self.robot_queues[robot_id].clear()
         self.robot_started[robot_id] = False
+        self.node_requests = [r for r in self.node_requests if r[0] != robot_id]  # It keeps holding the nodes it's stuck on
         print(f"Robot {robot_id} has encountered an error and is now marked as not started.")
         self.fleet_manager.block_nodes(robot_id, [last_known_node, expected_node])
 
@@ -224,6 +347,9 @@ class FleetServer:
             self.fleet_manager.remove_reservations(robot_id)
             self.fleet_manager.active_paths.pop(robot_id, None)
             self.fleet_manager.register_robot(robot_id, confirmed_node)
+            self.release_robot_nodes(robot_id)
+            self.robot_reached_node(robot_id, confirmed_node)
+            self.grant_waiting_requests()
             self.robot_nodes[robot_id] = confirmed_node
             self.robot_states[robot_id] = "IDLE"
             print(f"Robot {robot_id} has been reset to IDLE state and its queue cleared.")
