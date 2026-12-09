@@ -1,0 +1,342 @@
+{
+    "node_coordinates": {
+        "S0": [
+            2,
+            2
+        ],
+        "I0": [
+            2,
+            8
+        ],
+        "I1": [
+            2,
+            14
+        ],
+        "I2": [
+            2,
+            20
+        ],
+        "S1": [
+            2,
+            26
+        ],
+        "D2": [
+            5,
+            14
+        ],
+        "D3": [
+            9,
+            2
+        ],
+        "I3": [
+            13,
+            2
+        ],
+        "I4": [
+            13,
+            8
+        ],
+        "I5": [
+            13,
+            14
+        ],
+        "I6": [
+            13,
+            20
+        ],
+        "I7": [
+            13,
+            26
+        ],
+        "D4": [
+            15,
+            8
+        ],
+        "D0": [
+            15,
+            14
+        ],
+        "D1": [
+            18,
+            2
+        ],
+        "I8": [
+            24,
+            2
+        ],
+        "I9": [
+            24,
+            8
+        ],
+        "I10": [
+            24,
+            14
+        ],
+        "I11": [
+            24,
+            20
+        ],
+        "I12": [
+            24,
+            26
+        ]
+    },
+    "adjacency_list": {
+        "S0": {
+            "D3": {
+                "cost": 3.2,
+                "direction": "south"
+            },
+            "I0": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I0": {
+            "I4": {
+                "cost": 5.1,
+                "direction": "south"
+            },
+            "S0": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I1": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I1": {
+            "D2": {
+                "cost": 1.4,
+                "direction": "south"
+            },
+            "I0": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I2": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I2": {
+            "I6": {
+                "cost": 5.1,
+                "direction": "south"
+            },
+            "I1": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "S1": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "S1": {
+            "I7": {
+                "cost": 5.1,
+                "direction": "south"
+            },
+            "I2": {
+                "cost": 2.9,
+                "direction": "west"
+            }
+        },
+        "D2": {
+            "I1": {
+                "cost": 1.4,
+                "direction": "north"
+            },
+            "I5": {
+                "cost": 3.7,
+                "direction": "south"
+            }
+        },
+        "D3": {
+            "S0": {
+                "cost": 3.2,
+                "direction": "north"
+            },
+            "I3": {
+                "cost": 1.8,
+                "direction": "south"
+            }
+        },
+        "I3": {
+            "D3": {
+                "cost": 1.8,
+                "direction": "north"
+            },
+            "D1": {
+                "cost": 2.3,
+                "direction": "south"
+            },
+            "I4": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I4": {
+            "I0": {
+                "cost": 5.1,
+                "direction": "north"
+            },
+            "D4": {
+                "cost": 1,
+                "direction": "south"
+            },
+            "I3": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I5": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I5": {
+            "D2": {
+                "cost": 3.7,
+                "direction": "north"
+            },
+            "D0": {
+                "cost": 1,
+                "direction": "south"
+            },
+            "I4": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I6": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I6": {
+            "I2": {
+                "cost": 5.1,
+                "direction": "north"
+            },
+            "I11": {
+                "cost": 5.1,
+                "direction": "south"
+            },
+            "I5": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I7": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I7": {
+            "S1": {
+                "cost": 5.1,
+                "direction": "north"
+            },
+            "I12": {
+                "cost": 5.1,
+                "direction": "south"
+            },
+            "I6": {
+                "cost": 2.9,
+                "direction": "west"
+            }
+        },
+        "D4": {
+            "I4": {
+                "cost": 1,
+                "direction": "north"
+            },
+            "I9": {
+                "cost": 5.1,
+                "direction": "south"
+            }
+        },
+        "D0": {
+            "I5": {
+                "cost": 1,
+                "direction": "north"
+            },
+            "I10": {
+                "cost": 5.1,
+                "direction": "south"
+            }
+        },
+        "D1": {
+            "I3": {
+                "cost": 2.3,
+                "direction": "north"
+            },
+            "I8": {
+                "cost": 2.7,
+                "direction": "south"
+            }
+        },
+        "I8": {
+            "D1": {
+                "cost": 2.7,
+                "direction": "north"
+            },
+            "I9": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I9": {
+            "D4": {
+                "cost": 4.1,
+                "direction": "north"
+            },
+            "I8": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I10": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I10": {
+            "D0": {
+                "cost": 4.1,
+                "direction": "north"
+            },
+            "I9": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I11": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I11": {
+            "I6": {
+                "cost": 5.1,
+                "direction": "north"
+            },
+            "I10": {
+                "cost": 2.9,
+                "direction": "west"
+            },
+            "I12": {
+                "cost": 2.9,
+                "direction": "east"
+            }
+        },
+        "I12": {
+            "I7": {
+                "cost": 5.1,
+                "direction": "north"
+            },
+            "I11": {
+                "cost": 2.9,
+                "direction": "west"
+            }
+        }
+    }
+}

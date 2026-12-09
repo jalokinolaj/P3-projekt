@@ -7,11 +7,11 @@ def build_and_save_map(width, height, num_deliveries):
     warehouse_map = build_map(
         width=width,
         height=height,
-        border=3,
+        border=4,
         shelf_width=2,
-        shelf_length=8,
-        cross_aisle=3,
-        aisle_spacing=3,
+        shelf_length=7,
+        cross_aisle=4,
+        aisle_spacing=4,
         map_density=0.15,
         num_deliveries=num_deliveries,
     )
