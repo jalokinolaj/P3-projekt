@@ -595,6 +595,10 @@ class RobotNavigation:
 
         start_time = time.monotonic()
         delay_notified = False
+        wall_count = {"left": 0, "right": 0}
+        armed = {"left": False, "right": False}
+        open_count = 0
+        opening_armed = False
         self.reset_steering_state()  # Start this segment with fresh steering state, like the intersection drive
         max_wait = duration_estimate * self.HARD_TIMEOUT_FACTOR + self.GRACEPERIODDELAY
         try:
@@ -622,6 +626,40 @@ class RobotNavigation:
                         front_distance,
                     )
                     return False, "FRONT_WALL_DETECTED"
+
+                if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
+                    center = dist.get("opening_center")
+                    if center is not None and center > self.OPENING_STOP_MARGIN_MM + self.OPENING_ARM_EXTRA_MM:
+                        opening_armed = True
+                    if opening_armed and center is not None and center <= self.OPENING_STOP_MARGIN_MM:
+                        logging.warning(
+                            "Robot %s detected an intersection before goal %s.",
+                            self.robot_id,
+                            self.goal_node,
+                        )
+                        return False, "INTERSECTION_BEFORE_GOAL"
+
+                    opened = False
+                    for side in ("left", "right"):
+                        side_distance = dist.get(side)
+                        if side_distance is None:
+                            continue
+                        if side_distance < self.INTERSECTION_THRESHOLD:
+                            wall_count[side] += 1
+                            if wall_count[side] >= self.WALL_CONFIRM_SCANS:
+                                armed[side] = True
+                        else:
+                            wall_count[side] = 0
+                            if armed[side]:
+                                opened = True
+                    open_count = open_count + 1 if opened else 0
+                    if open_count >= self.OPEN_CONFIRM_SCANS:
+                        logging.warning(
+                            "Robot %s confirmed an intersection before goal %s.",
+                            self.robot_id,
+                            self.goal_node,
+                        )
+                        return False, "INTERSECTION_BEFORE_GOAL"
 
                 self.drive_straight_with_lidar(
                     dist["left_wall"],

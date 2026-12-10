@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from robot import navigation as navigation_module
 from robot.navigation import RobotNavigation
 
 
@@ -30,6 +33,8 @@ class FakeLidar:
         self.distance = distance
 
     def get_distance(self):
+        if isinstance(self.distance, list):
+            return self.distance.pop(0)
         return self.distance
 
 
@@ -78,3 +83,66 @@ def test_missing_lidar_scan_stops_and_reports_error():
     assert motion.forward_calls == 0
     assert motion.smooth_stop_calls == 1
     assert errors == [("I0", "D0", "LIDAR_SCAN_UNAVAILABLE")]
+
+
+def test_unexpected_intersection_stops_and_reports_error():
+    errors = []
+    scans = [
+        {
+            "front": 500,
+            "left": 100,
+            "right": 100,
+            "left_wall": 100,
+            "right_wall": 100,
+            "opening_center": 130,
+        },
+        {
+            "front": 500,
+            "left": 100,
+            "right": 100,
+            "left_wall": 100,
+            "right_wall": 100,
+            "opening_center": 60,
+        },
+    ]
+    navigation, motion = make_navigation(scans, errors)
+    navigation.drive_straight_with_lidar = lambda *args: None
+
+    with patch.object(navigation_module.time, "monotonic", side_effect=[0, 1, 2]):
+        with patch.object(navigation_module.time, "sleep"):
+            navigation.navigate_route([
+                ("I0", None, 0),
+                ("D0", "NORTH", 1),
+            ])
+
+    assert motion.smooth_stop_calls == 1
+    assert motion.stop_calls == 1
+    assert errors == [("I0", "D0", "INTERSECTION_BEFORE_GOAL")]
+
+
+def test_confirmed_side_opening_stops_and_reports_error():
+    errors = []
+    scans = [
+        {
+            "front": 500,
+            "left": side_distance,
+            "right": side_distance,
+            "left_wall": side_distance,
+            "right_wall": side_distance,
+            "opening_center": None,
+        }
+        for side_distance in [100, 100, 100, 500, 500, 500, 500]
+    ]
+    navigation, motion = make_navigation(scans, errors)
+    navigation.drive_straight_with_lidar = lambda *args: None
+
+    with patch.object(navigation_module.time, "monotonic", side_effect=[0, 1, 2, 3, 4, 5, 6, 7]):
+        with patch.object(navigation_module.time, "sleep"):
+            navigation.navigate_route([
+                ("I0", None, 0),
+                ("D0", "NORTH", 1),
+            ])
+
+    assert motion.smooth_stop_calls == 1
+    assert motion.stop_calls == 1
+    assert errors == [("I0", "D0", "INTERSECTION_BEFORE_GOAL")]
