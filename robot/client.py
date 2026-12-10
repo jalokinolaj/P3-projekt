@@ -145,11 +145,13 @@ class RobotClient:
     def run_navigation(self, path):
         try:
             self.lidar_scan.start()  # Start the LIDAR scanning
+            self.navigation.start_obstacle_watcher()  # Reset the obstacle stop for this route
             self.navigation.navigate_route(path)
         except Exception:
             logging.exception("Robot %s navigation crashed", self.robot_id)
             self.navigation.handle_navigation_error(self.navigation.current_node)
         finally:
+            self.navigation.stop_obstacle_watcher()
             self.lidar_scan.close()  # Stop the LIDAR scanning
             with self.route_lock:
                 pending_route = self.navigation.replacement_route

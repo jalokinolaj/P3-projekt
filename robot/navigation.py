@@ -34,9 +34,14 @@ class RobotNavigation:
     DRIVE_SPEED = 0.2  # Default drive speed for the robot
     DEFAULT_STEP_SECONDS = 1.0  # Default duration for each step in seconds
     INTERSECTION_IGNORE_SECONDS = 0.5  # Time to ignore intersection detection after starting to drive
-    OBSTACLE_DETECTION_MM = 150  # Distance threshold in millimeters to consider an obstacle detected
-    OBSTACLE_CLEARANCE_MM = 400  # Distance threshold in millimeters to consider the path clear after an obstacle
-    OBSTACLE_MAX_WAIT = 10.0  # Maximum time to wait for an obstacle to clear
+    # Obstacle stop (between intersections): checked on every new LiDAR scan in the driving loop
+    # Distances are measured from the LiDAR, which sits 110 mm behind the robot's front (measured on robot 1, 10 Dec 2026).
+    # 300 mm = 110 mm nose + ~60 mm braking + ~30 mm between scans + ~100 mm margin -> stops ~10 cm before the object.
+    OBSTACLE_DETECTION_MM = 300  # Stop if something straight ahead (+-10 deg) is closer than this
+    OBSTACLE_BEYOND_OPENING_MM = 100  # Further than this past an opening seen ahead = the wall across the intersection, not an obstacle
+    OBSTACLE_CONFIRM_SCANS = 2  # ...in this many new scans in a row, so one bad reading doesn't stop the robot
+    OBSTACLE_CLEARANCE_MM = 400  # Drive on once the way ahead is clear beyond this
+    OBSTACLE_MAX_WAIT = 10.0  # Wait this long for the obstacle to go away, then report an error
     OPENING_HOLD_TIME = 0.5  # Time to hold the robot in place when an opening is detected
     REVALIDATE_SCANS = 2
     WALL_CONFIRM_SCANS = 3  # Number of consecutive scans to confirm a wall is present
@@ -47,7 +52,7 @@ class RobotNavigation:
     HEADING_MAX_JUMP_DEG = 10  # The robot can't turn more than this between two scans; bigger jumps are measurement errors
     OPENING_ARM_EXTRA_MM = 50  # The opening must first be seen at least this much further ahead than the stop margin
     NODE_PERMISSION_TIMEOUT_S = 60  # Longest wait for the server's yes to drive into the next node before it counts as an error
-    HOME_WALL_SAFETY_MM = 200  # Home nodes (S0, S1) have no AprilTag: they stop like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
+    HOME_WALL_SAFETY_MM = 300  # Same as OBSTACLE_DETECTION_MM, so on the home leg the wall stop comes before the obstacle stop. Home nodes (S0, S1) have no AprilTag: they stop like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
     GOAL_WALL_STOP_MM = 250  # Keep clear of the wall while leaving room for the robot to brake.
     def __init__(
         self,
@@ -85,56 +90,72 @@ class RobotNavigation:
         self._prev_error = 0.0
         self.reset_steering_state()
         self.obstacle = threading.Event()#
-        self.obstacle_stop = threading.Event()  # Clear the obstacle event initially
-        self.obstacle_thread = None  # Thread for obstacle detection
         self.replacement_route = None  # Track a replacement route if the robot encounters an obstacle
         self.route_id = 0 # Unique ID for each route
+        self.last_drive_error = None  # Why the last intersection drive failed: LIDAR_NO_DATA, OBSTACLE_BLOCKING or INTERSECTION_TIMEOUT
+        self._obstacle_hits = 0  # New scans in a row with something close ahead
+        self._obstacle_scan_time = None  # Timestamp of the last scan counted by the obstacle check
         self.home_node = None  # Start node, set by the client. A route ending here stops like at an intersection (no AprilTag) and then faces home_direction
     
     def start_obstacle_watcher(self):
-        self.obstacle.clear()  # Clear the obstacle event before starting the watcher
-        self.obstacle_stop.clear()  # Clear the obstacle stop event before starting the watcher
-        self.obstacle_thread = threading.Thread(target=self.obstacle_loop, daemon=True)
-        self.obstacle_thread.start()  # Start the obstacle watcher thread
+        """Reset the obstacle check at the start of a route. The check itself runs in the driving loop on every
+        new LiDAR scan (_front_blocked), so it reacts as soon as a scan shows something, without a separate thread."""
+        self.obstacle.clear()
+        self._obstacle_hits = 0
+        self._obstacle_scan_time = None
 
     def stop_obstacle_watcher(self):
-        self.obstacle_stop.set()  # Signal the obstacle watcher to stop
-        if self.obstacle_thread is not None:
-            self.obstacle_thread.join(timeout=1.0)  # Wait for the obstacle watcher thread to finish
-            self.obstacle_thread = None
-        self.obstacle.clear()  # Clear the obstacle event after stopping the watcher
+        self.obstacle.clear()
+        self._obstacle_hits = 0
 
-    def obstacle_loop(self):
-        hits = 0
-        while not self.obstacle_stop.is_set():
-            dist = self.lidar_scan.get_distance() if self.lidar_scan else None
-            front_distance = dist["front"] if dist else None
-            if front_distance is not None:
-                if front_distance < self.OBSTACLE_DETECTION_MM:
-                    hits += 1
-                    if hits >= 3:  # Require 3 consecutive detections to confirm an obstacle
-                        self.obstacle.set()  # Set the obstacle event to indicate an obstacle is present
-                else:
-                    hits = 0  # Reset hits if the distance is not below the detection threshold
-                if front_distance > self.OBSTACLE_CLEARANCE_MM:
-                    self.obstacle.clear()  # Clear the obstacle event to indicate the path is clear
-            time.sleep(0.1)  # Check for obstacles every 100 milliseconds
+    def _front_blocked(self, dist, opening_ahead=False):
+        """True once something closer than OBSTACLE_DETECTION_MM was straight ahead in OBSTACLE_CONFIRM_SCANS new scans in a row.
+        Each scan is only counted once, however often the driving loop asks.
+
+        opening_ahead: the next intersection's opening has been seen ahead on this drive. Then anything further than
+        OBSTACLE_BEYOND_OPENING_MM past the opening is the wall across the intersection, not an obstacle."""
+        timestamp = dist.get("timestamp")
+        if timestamp is not None and timestamp == getattr(self, "_obstacle_scan_time", None):
+            return self.obstacle.is_set()
+        self._obstacle_scan_time = timestamp
+        front = dist.get("front")
+        center = dist.get("opening_center")
+        if opening_ahead and front is not None and center is not None and front > center + self.OBSTACLE_BEYOND_OPENING_MM:
+            front = None  # The far wall of the intersection
+        if front is not None and front < self.OBSTACLE_DETECTION_MM:
+            self._obstacle_hits = getattr(self, "_obstacle_hits", 0) + 1
+            if self._obstacle_hits >= self.OBSTACLE_CONFIRM_SCANS:
+                self.obstacle.set()
+        else:
+            self._obstacle_hits = 0
+            if front is None or front > self.OBSTACLE_CLEARANCE_MM:
+                self.obstacle.clear()  # Clear ahead again
+        return self.obstacle.is_set()
 
     def on_new_route(self, route, route_id):
         self.replacement_route = (route, route_id)  # Store the replacement route and its ID
 
     def hold_for_obstacle_clearance(self):
+        """Stand still until the way ahead is clear beyond OBSTACLE_CLEARANCE_MM.
+        Returns the seconds waited, or None if it didn't clear within OBSTACLE_MAX_WAIT."""
         if not self.obstacle.is_set():
-            return 0.0  # No obstacle detected, proceed with navigation
-        self.motion.stop()  # Stop the robot if an obstacle is detected
+            return 0.0
+        self.motion.smooth_stop()
         start_time = time.monotonic()
-        while self.obstacle.is_set():
+        while True:
+            dist = self.lidar_scan.get_distance() if self.lidar_scan else None
+            front = dist.get("front") if dist else None
+            if front is not None and front > self.OBSTACLE_CLEARANCE_MM:
+                break
             if time.monotonic() - start_time > self.OBSTACLE_MAX_WAIT:
                 logging.error("Robot %s: Obstacle did not clear within %.2f seconds.", self.robot_id, self.OBSTACLE_MAX_WAIT)
-                return None  # Obstacle did not clear within the maximum wait time
-            time.sleep(0.1)  # Wait for 100 milliseconds before checking again
+                return None
+            time.sleep(0.1)
+        logging.info("Robot %s: the way ahead is clear again, driving on.", self.robot_id)
+        self.obstacle.clear()
+        self._obstacle_hits = 0
         self.reset_steering_state()
-        return time.monotonic() - start_time  # Return the time waited for obstacle clearance
+        return time.monotonic() - start_time
         
     def reset_steering_state(self):
         """Reset the steering state for PD control."""
@@ -224,7 +245,7 @@ class RobotNavigation:
                     stop_at_front_mm=self.HOME_WALL_SAFETY_MM,
                 )
                 if not found:
-                    self.handle_navigation_error(next_node)
+                    self.handle_navigation_error(next_node, error_code=self.last_drive_error or "NAVIGATION_ERROR")
                     return
                 self.current_node = next_node
                 prev_eta = next_eta
@@ -239,7 +260,7 @@ class RobotNavigation:
             else:# If next_node is not the final goal node, drive forward until an intersection is detected
                 found = self.drive_forward_until_intersection_node(next_node=next_node, duration_estimate=duration_estimate)
                 if not found:
-                    self.handle_navigation_error(next_node)
+                    self.handle_navigation_error(next_node, error_code=self.last_drive_error or "NAVIGATION_ERROR")
                     return
                 self.current_node = next_node
                 prev_eta = next_eta
@@ -484,26 +505,39 @@ class RobotNavigation:
         armed = {"left": False, "right": False}  # Track whether the robot is armed to detect an intersection on each side
         open_count = 0  # Count of consecutive intersection detections
         opening_armed = False  # Set once the next intersection's opening is seen clearly ahead (LiDAR stop)
+        elapsed_time = 0.0
+        self.last_drive_error = None
         self.reset_steering_state()
         try:
             while True:
-                waited = self.hold_for_obstacle_clearance()
-                if waited is None:
-                    return False  # Indicate that the goal node was not reached due to an obstacle
-                start_time += waited  # Adjust the start time based on the time waited for obstacle clearance
                 elapsed_time = time.monotonic() - start_time
 
                 dist = self.lidar_scan.get_distance()
                 if dist is None:
-                    self.motion.move_forward(speed=self.DRIVE_SPEED)
+                    # get_distance() is None only when the newest scan is over 0.5 s old: stop instead of driving blind
+                    logging.error("Robot %s: no LiDAR data on the way to %s. Stopping.", self.robot_id, next_node)
+                    print(f"No LiDAR data, stopping before {next_node}")
+                    self.last_drive_error = "LIDAR_NO_DATA"
+                    return False
                 else:
-                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
-
                     # Safety wall stop (home node): stop if the wall ahead is this close, even if the intersection wasn't detected
                     if stop_at_front_mm is not None and dist.get("front") is not None and dist["front"] <= stop_at_front_mm:
                         logging.warning("Robot %s: wall ahead at %s mm before %s was detected. Stopping.", self.robot_id, dist["front"], next_node)
                         print(f"Safety stop: wall ahead at {dist['front']} mm, stopping at {next_node}")
                         return True
+
+                    # Obstacle stop: something close straight ahead -> stand still until it's gone (max OBSTACLE_MAX_WAIT)
+                    if self._front_blocked(dist, opening_ahead=opening_armed):
+                        logging.warning("Robot %s: obstacle %s mm ahead on the way to %s. Waiting.", self.robot_id, dist.get("front"), next_node)
+                        print(f"Obstacle {dist.get('front')} mm ahead, waiting for it to go away")
+                        waited = self.hold_for_obstacle_clearance()
+                        if waited is None:
+                            self.last_drive_error = "OBSTACLE_BLOCKING"
+                            return False
+                        start_time += waited  # The wait doesn't count towards the timeouts
+                        continue
+
+                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
 
                     if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
                         # LiDAR stop: the opening of the next intersection is seen ahead well before the
@@ -544,6 +578,7 @@ class RobotNavigation:
                         delay_notified = True  # Mark that a delay has been notified
                     if elapsed_time > max_wait:
                         logging.error("Robot %s exceeded maximum wait time of %.2f seconds. Stopping.", self.robot_id, max_wait)
+                        self.last_drive_error = "INTERSECTION_TIMEOUT"
                         return False  # Indicate that the goal tag was not detected within the maximum wait time
 
                     time.sleep(0.05)  # Prevent busy waiting
@@ -566,9 +601,10 @@ class RobotNavigation:
         start = time.monotonic()
         while True:
             now = time.monotonic()
-            if self.obstacle.is_set():
-                return  # Something in front; the caller's finally stops the robot
             dist = self.lidar_scan.get_distance() if self.lidar_scan else None
+            if dist is not None and self._front_blocked(dist, opening_ahead=True):  # Creeping into the intersection we stopped for
+                print(f"Obstacle {dist.get('front')} mm ahead, stopping the creep")
+                return  # Something in front: stop here; the caller's finally stops the robot
             center = dist.get("opening_center") if dist else None
             if center is not None and center <= self.OPENING_STOP_MARGIN_MM:
                 print(f"Middle of intersection: opening center {center} mm ahead, stopping")
