@@ -48,7 +48,7 @@ class RobotNavigation:
     OPENING_ARM_EXTRA_MM = 50  # The opening must first be seen at least this much further ahead than the stop margin
     NODE_PERMISSION_TIMEOUT_S = 60  # Longest wait for the server's yes to drive into the next node before it counts as an error
     HOME_WALL_SAFETY_MM = 200  # Home nodes (S0, S1) have no AprilTag: they stop like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
-    GOAL_WALL_STOP_MM = 70  # Keep clear of the wall while leaving room for the robot to brake.
+    GOAL_WALL_STOP_MM = 200  # Keep clear of the wall while leaving room for the robot to brake.
     def __init__(
         self,
         robot_id,
