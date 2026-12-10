@@ -1,4 +1,5 @@
-ROBOT_ID = "robot_2"
+ROBOT_ID = "robot_1"
+START_NODE = "S1"  # where this robot starts and returns home
 MQTT_BROKER = "172.20.10.4"  # Din Windows IP
 MQTT_PORT = 1883
 
