@@ -45,6 +45,7 @@ class FleetServer:
 
         client.subscribe("fleet/robots/+/status")
         client.subscribe("fleet/robots/+/apriltag")
+        client.subscribe("fleet/robots/+/error")
 
     def on_message(self, client, userdata, msg):
         topic = msg.topic
@@ -75,6 +76,16 @@ class FleetServer:
                 )
                 return
             self.assign_route(robot_id, start_node, tag_id)
+        elif "error" in topic:
+            last_known_node = payload.get("last_known_node")
+            if last_known_node is not None:
+                self.robot_nodes[robot_id] = last_known_node
+            print(
+                f"Navigation error from robot {robot_id}: "
+                f"code={payload.get('error_code')}, "
+                f"last_known_node={last_known_node}, "
+                f"expected_node={payload.get('expected_node')}"
+            )
 
     def assign_route(self, robot_id, start_node, goal_node):
 

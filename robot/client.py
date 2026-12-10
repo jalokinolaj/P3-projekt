@@ -167,11 +167,12 @@ class RobotClient:
             if self.navigation.current_state == "IDLE":
                 self.send_status(state="IDLE", node=self.navigation.current_node)
 
-    def on_error(self, last_known_node, expected_node):
+    def on_error(self, last_known_node, expected_node, error_code):
         self.client.publish(f"fleet/robots/{self.robot_id}/error", json.dumps({
             "robot_id": self.robot_id,
             "last_known_node": last_known_node,
-            "expected_node": expected_node
+            "expected_node": expected_node,
+            "error_code": error_code,
         })
         )
         self.send_status(state="ERROR", node=last_known_node)

@@ -48,6 +48,7 @@ class RobotNavigation:
     OPENING_ARM_EXTRA_MM = 50  # The opening must first be seen at least this much further ahead than the stop margin
     NODE_PERMISSION_TIMEOUT_S = 60  # Longest wait for the server's yes to drive into the next node before it counts as an error
     HOME_WALL_SAFETY_MM = 200  # Home nodes (S0, S1) have no AprilTag: they stop like at an intersection. Safety fallback: also stop if the wall ahead gets this close (the wall is ~250 mm from S0, so the intersection stop normally comes first)
+    GOAL_WALL_STOP_MM = 70  # Keep clear of the wall while leaving room for the robot to brake.
     def __init__(
         self,
         robot_id,
@@ -229,9 +230,9 @@ class RobotNavigation:
                 prev_eta = next_eta
                 self.notify_node_arrived(next_node, is_goal=True)
             elif is_final_goal: # If next_node is the final goal node, drive forward until the goal tag is detected
-                found = self.drive_forward_until_goaltag(duration_estimate=duration_estimate)
+                found, error_code = self.drive_forward_until_goaltag(duration_estimate=duration_estimate)
                 if not found:
-                    self.handle_navigation_error(next_node)
+                    self.handle_navigation_error(next_node, error_code=error_code or "GOAL_TAG_FAILURE")
                     return
                 self.notify_node_arrived(next_node, is_goal=True)
                 prev_eta = next_eta
@@ -589,7 +590,7 @@ class RobotNavigation:
             self.navigate_route(self.pending_routes.pop(0))
 
     def drive_forward_until_goaltag(self, duration_estimate):
-        """Drive the robot forward until it detects the goal AprilTag."""
+        """Drive to the goal tag, stopping and reporting why if it cannot be reached."""
         self.vision.reset_latest_tag()  # Reset the tag detection state before starting
 
         start_time = time.monotonic()
@@ -601,17 +602,33 @@ class RobotNavigation:
                 tag = self.vision.get_latest_tag()
                 if tag is not None:
                     logging.info("Robot %s detected AprilTag ID: %s. Stopping.", self.robot_id, tag)
-                    return True  # Indicate that the goal tag was detected
+                    return True, None
                 
                 elapsed_time = time.monotonic() - start_time
-
+                
                 if self.lidar_scan is None:
-                    raise RuntimeError("Navigation requires a LiDAR scanner")
+                    logging.error("Robot %s cannot check for a wall without LiDAR.", self.robot_id)
+                    return False, "LIDAR_UNAVAILABLE"
                 dist = self.lidar_scan.get_distance()
                 if dist is None:
-                    self.motion.move_forward(speed=self.DRIVE_SPEED)
-                else:
-                    self.drive_straight_with_lidar(dist["left_wall"], dist["right_wall"], dist.get("timestamp"), dist.get("heading"))
+                    logging.error("Robot %s has no LiDAR scan while approaching the goal.", self.robot_id)
+                    return False, "LIDAR_SCAN_UNAVAILABLE"
+
+                front_distance = dist.get("front")
+                if front_distance is not None and front_distance <= self.GOAL_WALL_STOP_MM:
+                    logging.warning(
+                        "Robot %s detected a wall %s mm ahead before reaching the goal.",
+                        self.robot_id,
+                        front_distance,
+                    )
+                    return False, "FRONT_WALL_DETECTED"
+
+                self.drive_straight_with_lidar(
+                    dist["left_wall"],
+                    dist["right_wall"],
+                    dist.get("timestamp"),
+                    dist.get("heading"),
+                )
                 
                 if not delay_notified and elapsed_time > duration_estimate + self.GRACEPERIODDELAY:
                     self.notify_delay(elapsed_time - duration_estimate)
@@ -621,7 +638,7 @@ class RobotNavigation:
 
                 if elapsed_time > max_wait:
                     logging.error("Robot %s exceeded maximum wait time of %.2f seconds. Stopping.", self.robot_id, max_wait)
-                    return False  # Indicate that the goal tag was not detected within the maximum wait time
+                    return False, "GOAL_TAG_TIMEOUT"
                 
                 time.sleep(0.1)
         finally:
@@ -642,21 +659,26 @@ class RobotNavigation:
         logging.error("Robot %s got no permission to drive into %s within %d s.", self.robot_id, next_node, self.NODE_PERMISSION_TIMEOUT_S)
         return False
 
-    def notify_error(self, last_known_node, expected_node):
+    def notify_error(self, last_known_node, expected_node, error_code):
         """Notify the client that the robot has encountered an error."""
         if self.on_error is not None:
-            self.on_error(last_known_node, expected_node)
+            self.on_error(last_known_node, expected_node, error_code)
             
-    def handle_navigation_error(self, expected_node):
+    def handle_navigation_error(self, expected_node, error_code="NAVIGATION_ERROR"):
         """Handle navigation errors by notifying the client and stopping the robot."""
-        logging.error("Robot %s failed to reach expected node: %s. Stopping navigation.", self.robot_id, expected_node)
+        logging.error(
+            "Robot %s failed to reach expected node %s (%s). Stopping navigation.",
+            self.robot_id,
+            expected_node,
+            error_code,
+        )
         self.motion.stop()
         self.current_queue.clear()  # Clear the current queue to stop further navigation
         self.pending_routes.clear()  # Clear any pending routes
         self.current_route = None  # Clear the current route
         self.current_state = "ERROR"  # Update state to ERROR
         self.replacement_route = None  # Clear any replacement route
-        self.notify_error(self.current_node, expected_node)
+        self.notify_error(self.current_node, expected_node, error_code)
   
 
     def check_for_side_distance(self):
