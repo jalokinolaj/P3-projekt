@@ -652,7 +652,7 @@ class RobotNavigation:
                 dist = self.lidar_scan.get_distance()
                 if dist is None:
                     logging.error("Robot %s has no LiDAR scan while approaching the goal.", self.robot_id)
-                    return False, "LIDAR_SCAN_UNAVAILABLE"
+                    return False, "LIDAR_SCAN_UNAVAILABLE" #error code for no LiDAR scan available
 
                 front_distance = dist.get("front")
                 if front_distance is not None and front_distance <= self.GOAL_WALL_STOP_MM:
@@ -661,7 +661,7 @@ class RobotNavigation:
                         self.robot_id,
                         front_distance,
                     )
-                    return False, "FRONT_WALL_DETECTED"
+                    return False, "FRONT_WALL_DETECTED" #error code for wall detected before reaching the goal
 
                 if elapsed_time > self.INTERSECTION_IGNORE_SECONDS:
                     center = dist.get("opening_center")
@@ -673,7 +673,7 @@ class RobotNavigation:
                             self.robot_id,
                             self.goal_node,
                         )
-                        return False, "INTERSECTION_BEFORE_GOAL"
+                        return False, "INTERSECTION_BEFORE_GOAL" #error code for intersection detected before reaching the goal
 
                     opened = False
                     for side in ("left", "right"):
@@ -695,7 +695,7 @@ class RobotNavigation:
                             self.robot_id,
                             self.goal_node,
                         )
-                        return False, "INTERSECTION_BEFORE_GOAL"
+                        return False, "INTERSECTION_BEFORE_GOAL"#error code for confirmed intersection detected before reaching the goal
 
                 self.drive_straight_with_lidar(
                     dist["left_wall"],
@@ -708,6 +708,7 @@ class RobotNavigation:
                     self.notify_delay(elapsed_time - duration_estimate)
                     self.motion.move_forward(speed=self.DRIVE_SPEED)  # Creep forward slightly to ensure the robot is near the midpoint of the intersection
                     self.vision.reset_latest_tag()  # Reset the latest tag after notifying the delay
+                    logging.info("Robot %s notified of a delay.", self.robot_id)
                     delay_notified = True  # Mark that a deglay has been notified
 
                 if elapsed_time > max_wait:
@@ -721,8 +722,7 @@ class RobotNavigation:
 
 
     def wait_for_permission(self, next_node):
-        """Intersection lock: wait at the current node until the server says no other robot is on next_node or on its
-        way there. This keeps robots apart even when one of them is early or late compared to its plan."""
+        """Wait for permission to enter the next node. If no request_node function is provided, assume permission is granted."""
         if self.request_node is None:
             return True
         if self.request_node(next_node, self.NODE_PERMISSION_TIMEOUT_S):
