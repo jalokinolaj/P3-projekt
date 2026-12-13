@@ -47,7 +47,7 @@ def get_robot_position_at_time(robot_path, node_coordinates, simulation_time):
 
 def run_simulation():
     # Load graph data
-    graph_path = os.path.join(PROJECT_ROOT, "adjacency_list.json")
+    graph_path = os.path.join(PROJECT_ROOT, "data/adjacency_list.json")
     adjacency_list, node_coordinates = load_graph_data(graph_path)
     
     # Stress scenario: Robot_1 uses I0 at t=5 on its shortest route.

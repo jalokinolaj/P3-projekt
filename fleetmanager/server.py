@@ -157,7 +157,7 @@ class FleetServer:
                     self.return_home(robot_id)
 
     def request_node(self, robot_id, node):
-        """A robot asks to drive into `node`. It gets a yes on fleet/robots/<id>/grant as soon as nobody else is there."""
+        """A robot asks to drive into `node`. It grants the request if no other robot is already there or waiting for it."""
         if node is None:
             return
         self.node_requests = [r for r in self.node_requests if r[0] != robot_id]  # A robot waits for one node at a time
@@ -165,8 +165,7 @@ class FleetServer:
         self.grant_waiting_requests()
 
     def nodes_to_lock(self, robot_id, node):
-        """The requested node plus the delivery nodes the robot drives straight through on the way there (they're left out of
-        the route the robot gets, so it never asks for them itself)."""
+        """Return the nodes that must be locked for a robot to drive into `node`. This includes the node itself and any nodes between the robot's current position and `node` on its active path."""
         path = [n for n, _, _ in self.fleet_manager.active_paths.get(robot_id) or []]
         current = self.robot_nodes.get(robot_id)
         if current in path and node in path[path.index(current):]:
@@ -189,11 +188,10 @@ class FleetServer:
             self.node_requests.remove((robot_id, node))
             self.client.publish(f"fleet/robots/{robot_id}/grant", json.dumps({"robot_id": robot_id, "node": node}))
             print(f"Robot {robot_id} may enter {node}.")
-        self.resolve_waiting_for_each_other()
+        self.resolve_deadlock()
 
-    def resolve_waiting_for_each_other(self):
-        """Two robots each waiting for the node the other stands on (e.g. head-on in one aisle) would wait forever.
-        One of them gets a new route that goes around the other one."""
+    def resolve_deadlock(self):
+        """Two robots each waiting for the other's node to be released."""
         waiting = dict(self.node_requests)
         for robot_a, node_a in list(self.node_requests):
             robot_b = self.node_holder.get(node_a)
@@ -204,7 +202,7 @@ class FleetServer:
             for mover, blocker in ((robot_a, robot_b), (robot_b, robot_a)):
                 if self.route_around(mover, blocker):
                     return
-            print(f"Robots {robot_a} and {robot_b} wait for each other and neither has a way around.")
+            print(f"Robots {robot_a} and {robot_b} is stuck in a deadlock.")
             return
 
     def route_around(self, robot_id, blocker):
@@ -224,8 +222,7 @@ class FleetServer:
         return True
 
     def robot_reached_node(self, robot_id, node):
-        """A robot reported where it is: it holds that node, and the nodes it held behind it are free again.
-        Nodes it was allowed into but hasn't reached yet stay held."""
+        """A robot report where it is: it holds that node and releases any other node held behind it."""
         holder = self.node_holder.get(node)
         if holder not in (None, robot_id):
             print(f"Warning: robot {robot_id} reports being at {node}, which is held by robot {holder}.")

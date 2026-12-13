@@ -29,6 +29,70 @@ def test_two_robot_paths_reserve_separate_times():
     assert robot_1_path is not None
     assert robot_1_path[0][0] == "S0"
     assert robot_1_path[-1][0] == "D4"
+    nodes_visited = [step[0] for step in robot_1_path]
+    assert nodes_visited == ["S0", "D3", "I3", "I4", "D4"] 
+
+    for node, _, time in robot_1_path:
+        shared_timetable[(node, time)] = "Robot_1"
+
+    robot_2_path = a_star_search(
+        adjacency_list,
+        node_coordinates,
+        start_node="S1",
+        goal_node="D3",
+        step_cost=1,
+        turn_cost=1,
+        timetable=shared_timetable,
+        start_time=0,
+        time_cost=1,
+    )
+
+    assert robot_2_path is not None
+    assert robot_2_path[0][0] == "S1"
+    assert robot_2_path[-1][0] == "D3"
+
+
+def test_robot_path_with_turn_cost():
+    adjacency_list, node_coordinates = load_graph_data(DATA_PATH)
+    shared_timetable = {}
+
+    robot_path = a_star_search(
+        adjacency_list,
+        node_coordinates,
+        start_node="S0",
+        goal_node="D4",
+        step_cost=1,
+        turn_cost=2,
+        timetable=shared_timetable,
+        start_time=0,
+        time_cost=1,
+    )
+
+    assert robot_path is not None
+    assert robot_path[0][0] == "S0"
+    assert robot_path[-1][0] == "D4"
+    nodes_visited = [step[0] for step in robot_path]
+    assert nodes_visited == ["S0", "D3", "I3", "I4", "D4"]
+
+def test_robot_with_four_robots():
+    adjacency_list, node_coordinates = load_graph_data(DATA_PATH)
+    shared_timetable = {}
+
+    robot_1_path = a_star_search(
+        adjacency_list,
+        node_coordinates,
+        start_node="S0",
+        goal_node="D4",
+        step_cost=1,
+        turn_cost=1,
+        timetable=shared_timetable,
+        start_time=0,
+        time_cost=1,
+    )
+
+    assert robot_1_path is not None
+    assert robot_1_path[0][0] == "S0"
+    assert robot_1_path[-1][0] == "D4"
 
     for node, _, time in robot_1_path:
         shared_timetable[(node, time)] = "Robot_1"
