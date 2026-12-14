@@ -94,7 +94,8 @@ def test_invalid_json_not_crashing(server):
         topic = "fleet/robots/robot1/status"
         payload = "{invalid_json}"
     server.on_message(None, None, InvalidMessage())
-    assert True  # If we reach here, the test passes
+    assert server.robot_states == {}
+    assert server.client.published_messages == []
 
 def test_error_state_is_not_overwritten_by_status(server):
     boot(server, "robot1", "S0")
